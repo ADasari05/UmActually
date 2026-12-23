@@ -9,4 +9,13 @@ Client-only Chrome extension (Manifest V3) that fact-checks factual claims on En
 - **AI providers (manual switching):** OpenRouter (OAuth PKCE), Google AI Studio (BYOK), and Puter.js (Side Panel isolated).
 
 ## Development
-Setup and build instructions will be added during Phase 1 scaffolding.
+
+```bash
+npm install      # Install dependencies and generate WXT types
+npm test         # Run unit tests with Vitest
+npm run compile  # Type-check with TypeScript
+npm run dev      # Launch test Chrome instance with HMR
+npm run build    # Build production MV3 bundle to .output/chrome-mv3/
+```
+
+To test manually on a real YouTube video without publishing, run `npm run build`, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `UmActually/.output/chrome-mv3/`.
