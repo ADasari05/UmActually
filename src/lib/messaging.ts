@@ -16,6 +16,9 @@ export type RuntimeMessage =
       segments?: CaptionSegment[];
     }
   | {
+      type: 'VIDEO_CLEARED';
+    }
+  | {
       type: 'PLAYHEAD_UPDATE';
       videoId: string;
       currentTimeSec: number;
@@ -91,6 +94,7 @@ export type PuterChatResult =
 
 export interface MessageResponseMap {
   VIDEO_CHANGED: { ok: boolean };
+  VIDEO_CLEARED: { ok: boolean };
   PLAYHEAD_UPDATE: { ok: boolean };
   THEME_CHANGED: { ok: boolean };
   OPEN_SIDEPANEL: { ok: boolean };
@@ -105,6 +109,7 @@ export interface MessageResponseMap {
 
 const RUNTIME_MESSAGE_TYPES: ReadonlySet<string> = new Set<RuntimeMessage['type']>([
   'VIDEO_CHANGED',
+  'VIDEO_CLEARED',
   'PLAYHEAD_UPDATE',
   'THEME_CHANGED',
   'OPEN_SIDEPANEL',

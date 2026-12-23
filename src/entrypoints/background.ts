@@ -1,5 +1,13 @@
-import { isRuntimeMessage } from '@/lib/messaging';
-import { createIdleSnapshot, type VideoStateSnapshot } from '@/lib/types';
+import { isRuntimeMessage, sendTabMessage } from '@/lib/messaging';
+import { getCachedVideo } from '@/lib/storage/cache';
+import { getProviderSettings, hasConnectedProvider } from '@/lib/storage/settings';
+import {
+  createIdleSnapshot,
+  type CaptionSegment,
+  type VideoStateSnapshot,
+  type VideoStatus,
+} from '@/lib/types';
+import { NO_CAPTIONS_MESSAGE } from '@/lib/youtube/captions';
 
 export default defineBackground(() => {
   browser.sidePanel
@@ -9,6 +17,7 @@ export default defineBackground(() => {
     });
 
   const tabStates = new Map<number, VideoStateSnapshot>();
+  const tabCaptions = new Map<number, CaptionSegment[]>();
 
   const getOrCreateState = (tabId: number): VideoStateSnapshot => {
     const existing = tabStates.get(tabId);
@@ -18,27 +27,157 @@ export default defineBackground(() => {
     return initial;
   };
 
+  const broadcastState = (tabId: number, snapshot: VideoStateSnapshot): void => {
+    void browser.runtime
+      .sendMessage({
+        type: 'STATE_BROADCAST',
+        tabId,
+        snapshot,
+      })
+      .catch(() => {});
+  };
+
+  const resolveActiveTabId = async (explicitTabId?: number): Promise<number | undefined> => {
+    if (explicitTabId !== undefined) return explicitTabId;
+    const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
+    return activeTab?.id;
+  };
+
   browser.tabs.onRemoved.addListener((tabId) => {
     tabStates.delete(tabId);
+    tabCaptions.delete(tabId);
   });
 
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!isRuntimeMessage(message)) return false;
 
     if (message.type === 'GET_VIDEO_STATE') {
-      const tabId = message.tabId ?? sender.tab?.id;
-      const snapshot = tabId !== undefined ? tabStates.get(tabId) : undefined;
-      sendResponse(snapshot ?? createIdleSnapshot());
+      void (async () => {
+        const tabId = await resolveActiveTabId(message.tabId ?? sender.tab?.id);
+        const snapshot = tabId !== undefined ? tabStates.get(tabId) : undefined;
+        sendResponse(snapshot ?? createIdleSnapshot());
+      })();
       return true;
     }
 
     if (message.type === 'THEME_CHANGED') {
       const tabId = sender.tab?.id;
       if (tabId !== undefined) {
-        const current = getOrCreateState(tabId);
-        tabStates.set(tabId, { ...current, theme: message.theme });
+        const next: VideoStateSnapshot = { ...getOrCreateState(tabId), theme: message.theme };
+        tabStates.set(tabId, next);
+        broadcastState(tabId, next);
       }
       sendResponse({ ok: true });
+      return true;
+    }
+
+    if (message.type === 'VIDEO_CLEARED') {
+      const tabId = sender.tab?.id;
+      if (tabId !== undefined) {
+        const current = getOrCreateState(tabId);
+        tabCaptions.delete(tabId);
+        const next = createIdleSnapshot(current.theme);
+        tabStates.set(tabId, next);
+        broadcastState(tabId, next);
+      }
+      sendResponse({ ok: true });
+      return true;
+    }
+
+    if (message.type === 'VIDEO_CHANGED') {
+      const tabId = sender.tab?.id;
+      if (tabId === undefined) {
+        sendResponse({ ok: false });
+        return true;
+      }
+
+      void (async () => {
+        const current = getOrCreateState(tabId);
+        const hasSegments = message.hasEnglishCaptions && Boolean(message.segments?.length);
+
+        if (!hasSegments) {
+          tabCaptions.delete(tabId);
+          const next: VideoStateSnapshot = {
+            videoId: message.videoId,
+            title: message.title,
+            durationSec: message.durationSec,
+            currentTimeSec: 0,
+            theme: current.theme,
+            status: { state: 'NO_CAPTIONS', message: NO_CAPTIONS_MESSAGE },
+            verdicts: [],
+          };
+          tabStates.set(tabId, next);
+          broadcastState(tabId, next);
+          sendResponse({ ok: true });
+          return;
+        }
+
+        tabCaptions.set(tabId, message.segments ?? []);
+        const settings = await getProviderSettings();
+        let status: VideoStatus = { state: 'IDLE' };
+        let verdicts = [] as VideoStateSnapshot['verdicts'];
+
+        if (!hasConnectedProvider(settings)) {
+          status = { state: 'AUTH_REQUIRED' };
+        } else {
+          const cached = await getCachedVideo(message.videoId).catch(() => null);
+          if (cached) {
+            verdicts = cached.verdicts;
+            status = {
+              state: 'READY',
+              checkedUpToSec: message.durationSec,
+              totalDurationSec: message.durationSec,
+            };
+          }
+        }
+
+        const next: VideoStateSnapshot = {
+          videoId: message.videoId,
+          title: message.title,
+          durationSec: message.durationSec,
+          currentTimeSec: 0,
+          theme: current.theme,
+          status,
+          verdicts,
+        };
+        tabStates.set(tabId, next);
+        broadcastState(tabId, next);
+        sendResponse({ ok: true });
+      })();
+      return true;
+    }
+
+    if (message.type === 'PLAYHEAD_UPDATE') {
+      const tabId = sender.tab?.id;
+      if (tabId !== undefined) {
+        const current = getOrCreateState(tabId);
+        if (current.videoId === message.videoId) {
+          const next: VideoStateSnapshot = {
+            ...current,
+            currentTimeSec: message.currentTimeSec,
+          };
+          tabStates.set(tabId, next);
+          broadcastState(tabId, next);
+        }
+      }
+      sendResponse({ ok: true });
+      return true;
+    }
+
+    if (message.type === 'SEEK_VIDEO') {
+      void (async () => {
+        const tabId = await resolveActiveTabId(message.tabId);
+        if (tabId === undefined) {
+          sendResponse({ ok: false });
+          return;
+        }
+        const ok = await sendTabMessage(tabId, {
+          type: 'SEEK_COMMAND',
+          videoId: message.videoId,
+          timeSec: message.timeSec,
+        });
+        sendResponse({ ok });
+      })();
       return true;
     }
 
