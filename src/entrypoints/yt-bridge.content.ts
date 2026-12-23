@@ -24,36 +24,48 @@ function readCandidateResponse(candidate: unknown, videoId: string): YouTubePlay
   };
 }
 
-function findPlayerResponse(videoId: string): YouTubePlayerResponse | null {
-  const moviePlayer = document.getElementById('movie_player') as MoviePlayerElement | null;
+export function findPlayerResponse(
+  videoId: string,
+  doc: Document = document,
+  win: Window = window,
+): YouTubePlayerResponse | null {
+  const moviePlayer = doc.getElementById('movie_player') as MoviePlayerElement | null;
   if (moviePlayer && typeof moviePlayer.getPlayerResponse === 'function') {
     const fromPlayer = readCandidateResponse(moviePlayer.getPlayerResponse(), videoId);
     if (fromPlayer) return fromPlayer;
   }
 
-  const fromWindow = readCandidateResponse(
-    (window as unknown as { ytInitialPlayerResponse?: unknown }).ytInitialPlayerResponse,
+  return readCandidateResponse(
+    (win as unknown as { ytInitialPlayerResponse?: unknown }).ytInitialPlayerResponse,
     videoId,
   );
-  return fromWindow;
+}
+
+export function attachYouTubeBridge(doc: Document = document, win: Window = window): () => void {
+  const handleRequest = (event: Event): void => {
+    const detail = (event as CustomEvent<BridgeRequestDetail>).detail;
+    if (!detail || typeof detail.requestId !== 'string' || typeof detail.videoId !== 'string') {
+      return;
+    }
+
+    const playerResponse = findPlayerResponse(detail.videoId, doc, win);
+    win.dispatchEvent(
+      new CustomEvent(YT_BRIDGE_RESPONSE_EVENT, {
+        detail: { requestId: detail.requestId, playerResponse },
+      }),
+    );
+  };
+
+  win.addEventListener(YT_BRIDGE_REQUEST_EVENT, handleRequest);
+  return () => {
+    win.removeEventListener(YT_BRIDGE_REQUEST_EVENT, handleRequest);
+  };
 }
 
 export default defineContentScript({
   matches: ['https://www.youtube.com/*'],
   world: 'MAIN',
   main() {
-    window.addEventListener(YT_BRIDGE_REQUEST_EVENT, (event: Event) => {
-      const detail = (event as CustomEvent<BridgeRequestDetail>).detail;
-      if (!detail || typeof detail.requestId !== 'string' || typeof detail.videoId !== 'string') {
-        return;
-      }
-
-      const playerResponse = findPlayerResponse(detail.videoId);
-      window.dispatchEvent(
-        new CustomEvent(YT_BRIDGE_RESPONSE_EVENT, {
-          detail: { requestId: detail.requestId, playerResponse },
-        }),
-      );
-    });
+    attachYouTubeBridge();
   },
 });
