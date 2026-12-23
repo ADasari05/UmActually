@@ -17,6 +17,35 @@ describe('messaging', () => {
     expect(isRuntimeMessage({ type: 'GET_VIDEO_STATE' })).toBe(true);
     expect(isRuntimeMessage({ type: 'THEME_CHANGED', theme: 'light' })).toBe(true);
     expect(isRuntimeMessage({ type: 'SETTINGS_UPDATED' })).toBe(true);
+    expect(isRuntimeMessage({ type: 'VIDEO_CLEARED' })).toBe(true);
+    expect(
+      isRuntimeMessage({
+        type: 'VIDEO_CHANGED',
+        videoId: 'vid-1',
+        title: 'Test',
+        durationSec: 120,
+        hasEnglishCaptions: true,
+        segments: [],
+      }),
+    ).toBe(true);
+    expect(
+      isRuntimeMessage({
+        type: 'PLAYHEAD_UPDATE',
+        videoId: 'vid-1',
+        currentTimeSec: 15,
+        isSeek: true,
+      }),
+    ).toBe(true);
+    expect(isRuntimeMessage({ type: 'SEEK_VIDEO', videoId: 'vid-1', timeSec: 45 })).toBe(true);
+    expect(
+      isRuntimeMessage({
+        type: 'PUTER_CHAT_REQUEST',
+        requestId: 'req-1',
+        model: 'gemini-3.5-flash-lite',
+        systemPrompt: 'sys',
+        userPrompt: 'usr',
+      }),
+    ).toBe(true);
 
     expect(isRuntimeMessage(null)).toBe(false);
     expect(isRuntimeMessage(undefined)).toBe(false);

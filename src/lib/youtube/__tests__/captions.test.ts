@@ -4,6 +4,7 @@ import {
   chunkCaptionSegments,
   extractPlayerResponseFromHtml,
   fetchCaptionSegments,
+  fetchWatchPagePlayerResponse,
   formatTimestamp,
   getBlockIndexForTime,
   parseJson3Captions,
@@ -161,5 +162,20 @@ describe('YouTube captions utilities', () => {
     expect(await fetchCaptionSegments(track, xmlFetch)).toEqual([
       { startSec: 3, durationSec: 2, text: 'Fallback' },
     ]);
+  });
+
+  it('fetches and extracts ytInitialPlayerResponse from the watch page HTML', async () => {
+    const html =
+      '<script>var ytInitialPlayerResponse = {"videoDetails":{"videoId":"id&1","title":"Watch Page"}};</script>';
+    const okFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response(html));
+    const parsed = await fetchWatchPagePlayerResponse('id&1', okFetch);
+    expect(okFetch).toHaveBeenCalledWith(
+      'https://www.youtube.com/watch?v=id%261',
+      { credentials: 'same-origin' },
+    );
+    expect(parsed?.videoDetails?.title).toBe('Watch Page');
+
+    const failFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('err', { status: 404 }));
+    expect(await fetchWatchPagePlayerResponse('missing', failFetch)).toBeNull();
   });
 });

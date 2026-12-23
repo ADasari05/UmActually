@@ -1,3 +1,4 @@
+import type { UseStore } from 'idb-keyval';
 import { isRuntimeMessage, sendTabMessage } from '@/lib/messaging';
 import { getCachedVideo } from '@/lib/storage/cache';
 import { getProviderSettings, hasConnectedProvider } from '@/lib/storage/settings';
@@ -9,7 +10,7 @@ import {
 } from '@/lib/types';
 import { NO_CAPTIONS_MESSAGE } from '@/lib/youtube/captions';
 
-export default defineBackground(() => {
+export function setupBackground(options?: { cacheStore?: UseStore }): void {
   browser.sidePanel
     ?.setPanelBehavior?.({ openPanelOnActionClick: true })
     .catch((err: unknown) => {
@@ -120,7 +121,7 @@ export default defineBackground(() => {
         if (!hasConnectedProvider(settings)) {
           status = { state: 'AUTH_REQUIRED' };
         } else {
-          const cached = await getCachedVideo(message.videoId).catch(() => null);
+          const cached = await getCachedVideo(message.videoId, options?.cacheStore).catch(() => null);
           if (cached) {
             verdicts = cached.verdicts;
             status = {
@@ -183,4 +184,8 @@ export default defineBackground(() => {
 
     return false;
   });
+}
+
+export default defineBackground(() => {
+  setupBackground();
 });
