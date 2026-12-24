@@ -35,6 +35,7 @@ const PROVIDER_SHORT_LABELS: Record<ProviderId, string> = {
 export default function App() {
   const [snapshot, setSnapshot] = useState<VideoStateSnapshot>(() => createIdleSnapshot());
   const [activeProvider, setActiveProvider] = useState<ProviderId | null>(null);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [filter, setFilter] = useState<FilterId>('all');
   const [highlightedClaimId, setHighlightedClaimId] = useState<string | null>(null);
@@ -51,10 +52,14 @@ export default function App() {
   useEffect(() => {
     let active = true;
     void getProviderSettings().then((s) => {
-      if (active) setActiveProvider(s.activeProvider);
+      if (active) {
+        setActiveProvider(s.activeProvider);
+        setSettingsLoaded(true);
+      }
     });
     const unsubscribe = onSettingsChanged((s) => {
       setActiveProvider(s.activeProvider);
+      setSettingsLoaded(true);
     });
     return () => {
       active = false;
@@ -260,6 +265,10 @@ export default function App() {
   const renderBody = () => {
     if (showSettings) {
       return <SettingsView onClose={() => setShowSettings(false)} />;
+    }
+
+    if (settingsLoaded && !activeProvider) {
+      return <OnboardingGate onConnected={() => setShowSettings(false)} />;
     }
 
     switch (snapshot.status.state) {
