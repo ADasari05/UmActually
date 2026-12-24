@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import ProviderTutorialView from '@/components/ProviderTutorialView';
 import { sendRuntimeMessage } from '@/lib/messaging';
 import { validateGeminiApiKey, GEMINI_PRESET_MODELS } from '@/lib/providers/gemini';
 import {
@@ -47,7 +48,7 @@ export default function SettingsView({
   clearCacheFn = clearVideoCache,
 }: SettingsViewProps) {
   const [settings, setSettings] = useState<ProviderSettings>({ activeProvider: null });
-  const [geminiKeyInput, setGeminiKeyInput] = useState('');
+  const [tutorialProvider, setTutorialProvider] = useState<ProviderId | null>(null);
   const [puterModels, setPuterModels] = useState<string[]>([...PUTER_PRESET_MODELS]);
   const [openRouterQuota, setOpenRouterQuota] = useState<OpenRouterQuota | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -110,20 +111,19 @@ export default function SettingsView({
         setOpenRouterQuota(await fetchOpenRouterQuotaFn(next.openrouter.apiKey));
       }
       await notifyUpdated();
+      setTutorialProvider(null);
       setStatusMessage('Connected OpenRouter.');
     } finally {
       setBusy(null);
     }
   };
 
-  const handleSaveGeminiKey = async (event: React.FormEvent): Promise<void> => {
-    event.preventDefault();
+  const handleSaveGeminiKey = async (apiKey: string): Promise<void> => {
     setBusy('gemini');
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const trimmed = geminiKeyInput.trim();
-      const validation = await validateGeminiKeyFn(trimmed);
+      const validation = await validateGeminiKeyFn(apiKey);
       if (!validation.ok) {
         setErrorMessage(validation.error || 'Invalid Gemini API key.');
         return;
@@ -132,13 +132,13 @@ export default function SettingsView({
         ...current,
         activeProvider: 'gemini',
         gemini: {
-          apiKey: trimmed,
+          apiKey,
           model: current.gemini?.model || DEFAULT_MODELS.gemini,
         },
       }));
       setSettings(next);
-      setGeminiKeyInput('');
       await notifyUpdated();
+      setTutorialProvider(null);
       setStatusMessage('Connected Google AI Studio.');
     } finally {
       setBusy(null);
@@ -166,6 +166,7 @@ export default function SettingsView({
       setSettings(next);
       setPuterModels(await listPuterModelsFn());
       await notifyUpdated();
+      setTutorialProvider(null);
       setStatusMessage('Connected Puter.js.');
     } finally {
       setBusy(null);
@@ -214,6 +215,25 @@ export default function SettingsView({
       setBusy(null);
     }
   };
+
+  if (tutorialProvider) {
+    return (
+      <ProviderTutorialView
+        provider={tutorialProvider}
+        busy={busy === tutorialProvider}
+        error={errorMessage}
+        onBack={() => {
+          setErrorMessage(null);
+          setTutorialProvider(null);
+        }}
+        onProceed={() => {
+          if (tutorialProvider === 'openrouter') void handleConnectOpenRouter();
+          else if (tutorialProvider === 'puter') void handleConnectPuter();
+        }}
+        onSubmitGeminiKey={handleSaveGeminiKey}
+      />
+    );
+  }
 
   return (
     <section aria-labelledby="settings-title" className="space-y-4">
@@ -281,11 +301,13 @@ export default function SettingsView({
             ) : (
               <button
                 type="button"
-                disabled={busy !== null}
-                onClick={() => void handleConnectOpenRouter()}
-                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-950"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setTutorialProvider('openrouter');
+                }}
+                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
               >
-                {busy === 'openrouter' ? 'Connecting…' : 'Connect'}
+                Connect
               </button>
             )}
           </div>
@@ -328,7 +350,7 @@ export default function SettingsView({
               />
               Google AI Studio (BYOK)
             </label>
-            {isProviderConfigured(settings, 'gemini') && (
+            {isProviderConfigured(settings, 'gemini') ? (
               <button
                 type="button"
                 onClick={() => void handleDisconnect('gemini')}
@@ -336,27 +358,20 @@ export default function SettingsView({
               >
                 Disconnect
               </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setTutorialProvider('gemini');
+                }}
+                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
+              >
+                Connect
+              </button>
             )}
           </div>
-          {!isProviderConfigured(settings, 'gemini') ? (
-            <form onSubmit={(e) => void handleSaveGeminiKey(e)} className="mt-2 flex gap-2">
-              <input
-                type="password"
-                value={geminiKeyInput}
-                onChange={(e) => setGeminiKeyInput(e.target.value)}
-                placeholder="Paste AI Studio API key"
-                aria-label="Google AI Studio API key"
-                className="min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-              <button
-                type="submit"
-                disabled={busy !== null}
-                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-950"
-              >
-                {busy === 'gemini' ? 'Checking…' : 'Save'}
-              </button>
-            </form>
-          ) : (
+          {isProviderConfigured(settings, 'gemini') && (
             <div className="mt-2 space-y-1">
               <label className="block text-xs text-zinc-600 dark:text-zinc-400" htmlFor="gm-model">
                 Model
@@ -401,11 +416,13 @@ export default function SettingsView({
             ) : (
               <button
                 type="button"
-                disabled={busy !== null}
-                onClick={() => void handleConnectPuter()}
-                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-950"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setTutorialProvider('puter');
+                }}
+                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
               >
-                {busy === 'puter' ? 'Connecting…' : 'Connect'}
+                Connect
               </button>
             )}
           </div>

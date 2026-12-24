@@ -1,8 +1,10 @@
 import { useState } from 'react';
+import ProviderTutorialView from '@/components/ProviderTutorialView';
 import { sendRuntimeMessage } from '@/lib/messaging';
 import { validateGeminiApiKey } from '@/lib/providers/gemini';
 import { signInPuter } from '@/lib/providers/puter';
 import { DEFAULT_MODELS, updateProviderSettings } from '@/lib/storage/settings';
+import type { ProviderId } from '@/lib/types';
 
 export interface OnboardingGateProps {
   onConnected: () => void;
@@ -15,13 +17,17 @@ export default function OnboardingGate({
   validateGeminiKeyFn = validateGeminiApiKey,
   signInPuterFn = signInPuter,
 }: OnboardingGateProps) {
-  const [showGeminiForm, setShowGeminiForm] = useState(false);
-  const [geminiKey, setGeminiKey] = useState('');
-  const [busy, setBusy] = useState<'openrouter' | 'gemini' | 'puter' | null>(null);
+  const [tutorialProvider, setTutorialProvider] = useState<ProviderId | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const openTutorial = (provider: ProviderId): void => {
+    setError(null);
+    setTutorialProvider(provider);
+  };
+
   const handleOpenRouter = async (): Promise<void> => {
-    setBusy('openrouter');
+    setBusy(true);
     setError(null);
     try {
       const result = await sendRuntimeMessage({ type: 'CONNECT_OPENROUTER' });
@@ -34,17 +40,15 @@ export default function OnboardingGate({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'OpenRouter sign-in failed.');
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
-  const handleGeminiSubmit = async (event: React.FormEvent): Promise<void> => {
-    event.preventDefault();
-    const trimmed = geminiKey.trim();
-    setBusy('gemini');
+  const handleGeminiSubmit = async (apiKey: string): Promise<void> => {
+    setBusy(true);
     setError(null);
     try {
-      const validation = await validateGeminiKeyFn(trimmed);
+      const validation = await validateGeminiKeyFn(apiKey);
       if (!validation.ok) {
         setError(validation.error || 'Invalid Google AI Studio API key.');
         return;
@@ -53,22 +57,21 @@ export default function OnboardingGate({
         ...current,
         activeProvider: 'gemini',
         gemini: {
-          apiKey: trimmed,
+          apiKey,
           model: current.gemini?.model || DEFAULT_MODELS.gemini,
         },
       }));
       await sendRuntimeMessage({ type: 'SETTINGS_UPDATED' }).catch(() => {});
-      setGeminiKey('');
       onConnected();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save API key.');
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
   const handlePuter = async (): Promise<void> => {
-    setBusy('puter');
+    setBusy(true);
     setError(null);
     try {
       const result = await signInPuterFn();
@@ -89,9 +92,28 @@ export default function OnboardingGate({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Puter.js sign-in failed.');
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
+
+  if (tutorialProvider) {
+    return (
+      <ProviderTutorialView
+        provider={tutorialProvider}
+        busy={busy}
+        error={error}
+        onBack={() => {
+          setError(null);
+          setTutorialProvider(null);
+        }}
+        onProceed={() => {
+          if (tutorialProvider === 'openrouter') void handleOpenRouter();
+          else if (tutorialProvider === 'puter') void handlePuter();
+        }}
+        onSubmitGeminiKey={handleGeminiSubmit}
+      />
+    );
+  }
 
   return (
     <section
@@ -106,85 +128,36 @@ export default function OnboardingGate({
           Connect a free AI provider
         </h2>
         <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-          UmActually runs 100% locally in your browser with no backend server. Connect one free
-          provider to start fact-checking this video.
+          UmActually runs 100% locally in your browser with no backend server. Pick one free
+          provider below — we will walk you through every step.
         </p>
       </div>
-
-      {error && (
-        <div
-          role="alert"
-          className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 break-words dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
-        >
-          {error}
-        </div>
-      )}
 
       <div className="space-y-2.5">
         <button
           type="button"
-          disabled={busy !== null}
-          onClick={() => void handleOpenRouter()}
-          className="w-full rounded-lg bg-zinc-900 px-3 py-2.5 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+          onClick={() => openTutorial('openrouter')}
+          className="w-full rounded-lg bg-zinc-900 px-3 py-2.5 text-sm font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
         >
-          {busy === 'openrouter'
-            ? 'Connecting OpenRouter…'
-            : 'Connect with OpenRouter (Recommended — Free)'}
+          Connect with OpenRouter (Recommended — Free)
         </button>
 
         <button
           type="button"
-          disabled={busy !== null}
-          onClick={() => void handlePuter()}
-          className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-800 transition hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          onClick={() => openTutorial('puter')}
+          className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-800 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
-          {busy === 'puter' ? 'Connecting Puter.js…' : 'Connect with Puter.js'}
+          Connect with Puter.js
         </button>
 
         <button
           type="button"
-          disabled={busy !== null}
-          onClick={() => setShowGeminiForm((prev) => !prev)}
-          className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-800 transition hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          onClick={() => openTutorial('gemini')}
+          className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-800 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
           Use Google AI Studio API Key
         </button>
       </div>
-
-      {showGeminiForm && (
-        <form
-          onSubmit={(e) => void handleGeminiSubmit(e)}
-          className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-700 dark:bg-zinc-950"
-        >
-          <p className="text-xs text-zinc-600 dark:text-zinc-400">
-            1. Create a free key at{' '}
-            <a
-              href="https://aistudio.google.com/app/apikey"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline hover:text-zinc-900 dark:hover:text-zinc-200"
-            >
-              aistudio.google.com/app/apikey
-            </a>
-            . 2. Paste it below:
-          </p>
-          <input
-            type="password"
-            value={geminiKey}
-            onChange={(e) => setGeminiKey(e.target.value)}
-            placeholder="AIza..."
-            aria-label="Google AI Studio API key"
-            className="w-full rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-          />
-          <button
-            type="submit"
-            disabled={busy !== null}
-            className="w-full rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
-          >
-            {busy === 'gemini' ? 'Validating key…' : 'Save & Connect Key'}
-          </button>
-        </form>
-      )}
 
       <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
         Keys are stored only in <code className="font-mono">chrome.storage.local</code>. Free AI
