@@ -40,6 +40,8 @@ export default function App() {
   const [filter, setFilter] = useState<FilterId>('all');
   const [highlightedClaimId, setHighlightedClaimId] = useState<string | null>(null);
   const [autoScrollEnabled, setAutoScrollEnabled] = useState(true);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [checkingTab, setCheckingTab] = useState(false);
 
   const activeTabIdRef = useRef<number | null>(null);
   const feedRef = useRef<HTMLElement | null>(null);
@@ -68,6 +70,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    setCheckError(null);
+  }, [snapshot.videoId, snapshot.status.state]);
+
+  useEffect(() => {
     let cancelled = false;
 
     const loadTabState = async (tabId: number): Promise<void> => {
@@ -79,6 +85,7 @@ export default function App() {
           setFilter('all');
           setHighlightedClaimId(null);
           setAutoScrollEnabled(true);
+          setCheckError(null);
         }
       } catch {
         // Ignore transient background wake errors during panel mount.
@@ -190,6 +197,24 @@ export default function App() {
     void sendRuntimeMessage({ type: 'RETRY_VIDEO', videoId: snapshot.videoId }).catch(() => {});
   };
 
+  const handleStartCheck = async (): Promise<void> => {
+    setCheckError(null);
+    setCheckingTab(true);
+    try {
+      const res = await sendRuntimeMessage({
+        type: 'START_VERIFICATION',
+        tabId: activeTabIdRef.current ?? undefined,
+      });
+      if (!res?.ok) {
+        setCheckError(res?.error || 'Could not start verification.');
+      }
+    } catch {
+      setCheckError('Could not start verification. Try again.');
+    } finally {
+      setCheckingTab(false);
+    }
+  };
+
   const renderProgressText = (): string | null => {
     if (snapshot.status.state === 'PROCESSING') {
       return `Checking… ${
@@ -226,7 +251,23 @@ export default function App() {
       }
       return (
         <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-300">
-          Ready to check claims in this video.
+          <p>Click below to fact-check this video. Cached videos load automatically.</p>
+          <button
+            type="button"
+            disabled={checkingTab}
+            onClick={() => void handleStartCheck()}
+            className="mt-2.5 rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+          >
+            {checkingTab ? 'Checking…' : 'Check this video'}
+          </button>
+          {checkError && (
+            <div
+              role="alert"
+              className="mt-2.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+            >
+              {checkError}
+            </div>
+          )}
         </div>
       );
     }
@@ -346,15 +387,33 @@ export default function App() {
         if (!snapshot.videoId) {
           return (
             <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-300">
-              <p>Open a YouTube video with English captions to begin.</p>
-              <a
-                href="https://www.youtube.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-2.5 inline-block rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
-              >
-                Open YouTube
-              </a>
+              <p>Open a YouTube video with English captions, then click below to fact-check it.</p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={checkingTab}
+                  onClick={() => void handleStartCheck()}
+                  className="rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+                >
+                  {checkingTab ? 'Checking…' : 'Check this video'}
+                </button>
+                <a
+                  href="https://www.youtube.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                >
+                  Open YouTube
+                </a>
+              </div>
+              {checkError && (
+                <div
+                  role="alert"
+                  className="mt-2.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+                >
+                  {checkError}
+                </div>
+              )}
             </div>
           );
         }

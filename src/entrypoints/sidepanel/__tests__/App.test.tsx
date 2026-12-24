@@ -52,6 +52,8 @@ describe('Side Panel App user journeys', () => {
   let tabStates: Map<number, VideoStateSnapshot>;
   let activeTabId: number;
   let seekRequests: unknown[];
+  let startResponse: { ok: boolean; error?: string };
+  let startRequests: unknown[];
 
   beforeEach(() => {
     fakeBrowser.reset();
@@ -63,6 +65,8 @@ describe('Side Panel App user journeys', () => {
     tabStates = new Map();
     activeTabId = 1;
     seekRequests = [];
+    startResponse = { ok: true };
+    startRequests = [];
 
     vi.spyOn(browser.tabs, 'query').mockImplementation(
       async () => [{ id: activeTabId }] as never,
@@ -77,6 +81,10 @@ describe('Side Panel App user journeys', () => {
       if (msg.type === 'SEEK_VIDEO') {
         seekRequests.push(msg);
         return Promise.resolve({ ok: true });
+      }
+      if (msg.type === 'START_VERIFICATION') {
+        startRequests.push(msg);
+        return Promise.resolve(startResponse);
       }
       return undefined;
     });
@@ -153,7 +161,7 @@ describe('Side Panel App user journeys', () => {
     });
 
     expect(container.textContent).toContain('Connect a free AI provider');
-    expect(container.textContent).not.toContain('Open a YouTube video with English captions to begin.');
+    expect(container.textContent).not.toContain('Check this video');
 
     await act(async () => {
       await saveProviderSettings({
@@ -163,7 +171,42 @@ describe('Side Panel App user journeys', () => {
       await flushAsync();
     });
 
-    expect(container.textContent).toContain('Open a YouTube video with English captions to begin.');
+    expect(container.textContent).toContain(
+      'Open a YouTube video with English captions, then click below to fact-check it.',
+    );
+    expect(container.textContent).toContain('Check this video');
+  });
+
+  it('sends START_VERIFICATION on button click and displays inline error when no YouTube video is present', async () => {
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
+    tabStates.set(1, createIdleSnapshot('dark'));
+    startResponse = {
+      ok: false,
+      error: 'No YouTube video detected in this tab. Open a YouTube video and try again.',
+    };
+
+    await act(async () => {
+      root.render(<App />);
+      await flushAsync();
+    });
+
+    const checkBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Check this video'),
+    ) as HTMLButtonElement | undefined;
+    expect(checkBtn).toBeTruthy();
+
+    await act(async () => {
+      checkBtn?.click();
+      await flushAsync();
+    });
+
+    expect(startRequests).toEqual([{ type: 'START_VERIFICATION', tabId: 1 }]);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'No YouTube video detected in this tab.',
+    );
   });
 
   it('shows exact NO_CAPTIONS message and AUTH_REQUIRED OnboardingGate', async () => {
@@ -266,7 +309,9 @@ describe('Side Panel App user journeys', () => {
       await flushAsync();
     });
 
-    expect(container.textContent).toContain('Open a YouTube video with English captions to begin.');
+    expect(container.textContent).toContain(
+      'Open a YouTube video with English captions, then click below to fact-check it.',
+    );
 
     await act(async () => {
       await fakeBrowser.runtime.onMessage.trigger(

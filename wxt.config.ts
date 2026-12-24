@@ -11,7 +11,7 @@ export default defineConfig({
     name: 'UmActually',
     description:
       'Client-side fact-checking for English-captioned YouTube videos synced with playback.',
-    permissions: ['storage', 'identity', 'sidePanel', 'activeTab'],
+    permissions: ['storage', 'identity', 'sidePanel', 'activeTab', 'scripting'],
     host_permissions: [
       'https://www.youtube.com/*',
       'https://openrouter.ai/*',
