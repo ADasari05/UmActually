@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ClaimCard from '@/components/ClaimCard';
+import DevLogsView from '@/components/DevLogsView';
 import OnboardingGate from '@/components/OnboardingGate';
 import SettingsView from '@/components/SettingsView';
+import { createLogger, getStoredLogs, onLogsChanged } from '@/lib/debug/logger';
 import { isRuntimeMessage, sendRuntimeMessage } from '@/lib/messaging';
 import { runPuterChat } from '@/lib/providers/puter';
 import { getProviderSettings, onSettingsChanged } from '@/lib/storage/settings';
@@ -15,6 +17,7 @@ import { formatTimestamp } from '@/lib/youtube/captions';
 import { findActiveVerdictAtTime } from '@/lib/youtube/overlay';
 
 type FilterId = 'all' | VerdictType;
+type ActiveView = 'feed' | 'settings' | 'logs';
 
 const FILTER_ORDER: readonly FilterId[] = ['all', 'false', 'misleading', 'true', 'unverified'];
 
@@ -35,7 +38,8 @@ const PROVIDER_SHORT_LABELS: Record<ProviderId, string> = {
 export default function App() {
   const [snapshot, setSnapshot] = useState<VideoStateSnapshot>(() => createIdleSnapshot());
   const [activeProvider, setActiveProvider] = useState<ProviderId | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
+  const [activeView, setActiveView] = useState<ActiveView>('feed');
+  const [errorLogCount, setErrorLogCount] = useState(0);
   const [filter, setFilter] = useState<FilterId>('all');
   const [highlightedClaimId, setHighlightedClaimId] = useState<string | null>(null);
   const [autoScrollEnabled, setAutoScrollEnabled] = useState(true);
@@ -47,6 +51,43 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', snapshot.theme === 'dark');
   }, [snapshot.theme]);
+
+  useEffect(() => {
+    const log = createLogger('sidepanel', { viaRuntime: true });
+    const onError = (event: ErrorEvent): void => {
+      log.error('window_error', event.message || 'Unhandled Side Panel error', {
+        filename: event.filename,
+        lineno: event.lineno,
+      });
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent): void => {
+      log.error(
+        'unhandled_rejection',
+        event.reason instanceof Error ? event.reason.message : String(event.reason),
+      );
+    };
+
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void getStoredLogs().then((entries) => {
+      if (active) setErrorLogCount(entries.filter((e) => e.level === 'error').length);
+    });
+    const unsubscribe = onLogsChanged((entries) => {
+      setErrorLogCount(entries.filter((e) => e.level === 'error').length);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -98,7 +139,7 @@ export default function App() {
         return false;
       }
       if (message.type === 'HIGHLIGHT_CLAIM') {
-        setShowSettings(false);
+        setActiveView('feed');
         setFilter('all');
         setHighlightedClaimId(message.claimId);
         setAutoScrollEnabled(true);
@@ -157,7 +198,7 @@ export default function App() {
   const activeClaimId = highlightedClaimId ?? activePlaybackVerdict?.id ?? null;
 
   useEffect(() => {
-    if (!autoScrollEnabled || !activeClaimId || showSettings) return;
+    if (!autoScrollEnabled || !activeClaimId || activeView !== 'feed') return;
     if (lastScrolledIdRef.current === activeClaimId) return;
     const container = feedRef.current;
     if (!container) return;
@@ -168,7 +209,7 @@ export default function App() {
       el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       lastScrolledIdRef.current = activeClaimId;
     }
-  }, [activeClaimId, autoScrollEnabled, showSettings]);
+  }, [activeClaimId, autoScrollEnabled, activeView]);
 
   const handleSeek = (timeSec: number): void => {
     if (!snapshot.videoId) return;
@@ -258,8 +299,18 @@ export default function App() {
   };
 
   const renderBody = () => {
-    if (showSettings) {
-      return <SettingsView onClose={() => setShowSettings(false)} />;
+    if (activeView === 'settings') {
+      return <SettingsView onClose={() => setActiveView('feed')} />;
+    }
+
+    if (activeView === 'logs') {
+      return (
+        <DevLogsView
+          videoId={snapshot.videoId}
+          activeProvider={activeProvider}
+          onClose={() => setActiveView('feed')}
+        />
+      );
     }
 
     switch (snapshot.status.state) {
@@ -276,7 +327,7 @@ export default function App() {
         );
 
       case 'AUTH_REQUIRED':
-        return <OnboardingGate onConnected={() => setShowSettings(false)} />;
+        return <OnboardingGate onConnected={() => setActiveView('feed')} />;
 
       case 'RATE_LIMITED':
         return (
@@ -292,7 +343,7 @@ export default function App() {
               <div className="mt-2.5 flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowSettings(true)}
+                  onClick={() => setActiveView('settings')}
                   className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
                 >
                   Switch Provider
@@ -354,7 +405,7 @@ export default function App() {
   };
 
   const progressText = renderProgressText();
-  const showFilters = !showSettings && snapshot.verdicts.length > 0;
+  const showFilters = activeView === 'feed' && snapshot.verdicts.length > 0;
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-white text-zinc-900 dark:bg-[#0f0f0f] dark:text-zinc-100">
@@ -368,13 +419,30 @@ export default function App() {
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => setShowSettings((prev) => !prev)}
-            className="shrink-0 rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-          >
-            {showSettings ? 'Done' : 'Settings'}
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveView((prev) => (prev === 'logs' ? 'feed' : 'logs'))}
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              Logs
+              {errorLogCount > 0 && (
+                <span
+                  aria-label={`${errorLogCount} error logs`}
+                  className="rounded-full bg-red-600 px-1.5 text-[10px] font-semibold leading-4 text-white"
+                >
+                  {errorLogCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView((prev) => (prev === 'settings' ? 'feed' : 'settings'))}
+              className="rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              {activeView === 'settings' ? 'Done' : 'Settings'}
+            </button>
+          </div>
         </div>
 
         {snapshot.videoId ? (

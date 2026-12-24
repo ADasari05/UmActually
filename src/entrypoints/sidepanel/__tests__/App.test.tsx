@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '@/entrypoints/sidepanel/App';
+import { appendLogEntry } from '@/lib/debug/logger';
 import { isRuntimeMessage } from '@/lib/messaging';
 import { DEFAULT_MODELS, saveProviderSettings } from '@/lib/storage/settings';
 import { createIdleSnapshot, type FactCheckVerdict, type VideoStateSnapshot } from '@/lib/types';
@@ -292,5 +293,32 @@ describe('Side Panel App user journeys', () => {
     expect(
       container.querySelector('[data-claim-id="vid-1:c2"]')?.getAttribute('data-active'),
     ).toBe('true');
+  });
+
+  it('shows error badge on Logs button and opens DevLogsView displaying recorded errors', async () => {
+    await appendLogEntry({
+      level: 'error',
+      source: 'provider',
+      event: 'openrouter_error',
+      message: 'Failed with 429',
+    });
+
+    await act(async () => {
+      root.render(<App />);
+      await flushAsync();
+    });
+
+    const logsBtn = Array.from(container.querySelectorAll('header button')).find((b) =>
+      b.textContent?.includes('Logs'),
+    ) as HTMLButtonElement | undefined;
+    expect(logsBtn?.textContent).toContain('1');
+
+    await act(async () => {
+      logsBtn?.click();
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('Dev Logs');
+    expect(container.textContent).toContain('openrouter_error');
+    expect(container.textContent).toContain('Failed with 429');
   });
 });
