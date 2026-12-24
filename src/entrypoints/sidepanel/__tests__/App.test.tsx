@@ -2,25 +2,56 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeBrowser } from 'wxt/testing/fake-browser';
 import App from '@/entrypoints/sidepanel/App';
 import { isRuntimeMessage } from '@/lib/messaging';
-import { createIdleSnapshot, type VideoStateSnapshot } from '@/lib/types';
+import { DEFAULT_MODELS, saveProviderSettings } from '@/lib/storage/settings';
+import { createIdleSnapshot, type FactCheckVerdict, type VideoStateSnapshot } from '@/lib/types';
 import { NO_CAPTIONS_MESSAGE } from '@/lib/youtube/captions';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 async function flushAsync(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let i = 0; i < 5; i += 1) {
+    await Promise.resolve();
+  }
 }
 
-describe('Side Panel App', () => {
+const SAMPLE_VERDICTS: FactCheckVerdict[] = [
+  {
+    id: 'vid-1:c1',
+    videoId: 'vid-1',
+    startSec: 10,
+    endSec: 20,
+    claimText: 'Claim one is true.',
+    verdict: 'true',
+    explanation: 'Verified by Wikipedia.',
+    sources: [{ title: 'Wiki', publisher: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/A' }],
+    providerUsed: 'openrouter',
+    modelUsed: 'openrouter/free',
+    checkedAt: 1000,
+  },
+  {
+    id: 'vid-1:c2',
+    videoId: 'vid-1',
+    startSec: 60,
+    endSec: 75,
+    claimText: 'Claim two is false.',
+    verdict: 'false',
+    explanation: 'Debunked by Snopes.',
+    sources: [{ title: 'Snopes', publisher: 'Snopes', url: 'https://www.snopes.com/fact-check/b' }],
+    providerUsed: 'openrouter',
+    modelUsed: 'openrouter/free',
+    checkedAt: 1000,
+  },
+];
+
+describe('Side Panel App user journeys', () => {
   let container: HTMLDivElement;
   let root: Root;
   let tabStates: Map<number, VideoStateSnapshot>;
   let activeTabId: number;
+  let seekRequests: unknown[];
 
   beforeEach(() => {
     fakeBrowser.reset();
@@ -31,15 +62,21 @@ describe('Side Panel App', () => {
 
     tabStates = new Map();
     activeTabId = 1;
+    seekRequests = [];
 
     vi.spyOn(browser.tabs, 'query').mockImplementation(
       async () => [{ id: activeTabId }] as never,
     );
 
     fakeBrowser.runtime.onMessage.addListener((msg: unknown) => {
-      if (isRuntimeMessage(msg) && msg.type === 'GET_VIDEO_STATE') {
+      if (!isRuntimeMessage(msg)) return undefined;
+      if (msg.type === 'GET_VIDEO_STATE') {
         const targetTab = msg.tabId ?? activeTabId;
         return Promise.resolve(tabStates.get(targetTab) ?? createIdleSnapshot());
+      }
+      if (msg.type === 'SEEK_VIDEO') {
+        seekRequests.push(msg);
+        return Promise.resolve({ ok: true });
       }
       return undefined;
     });
@@ -53,15 +90,20 @@ describe('Side Panel App', () => {
     vi.restoreAllMocks();
   });
 
-  it('hydrates active tab state, renders title/timestamp, and toggles .dark class', async () => {
+  it('hydrates claim feed, filters by verdict, highlights active claim, and seeks on timestamp click', async () => {
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
+
     tabStates.set(1, {
       videoId: 'vid-1',
       title: 'Science Explained',
       durationSec: 185,
       currentTimeSec: 65,
       theme: 'dark',
-      status: { state: 'IDLE' },
-      verdicts: [],
+      status: { state: 'READY', checkedUpToSec: 185, totalDurationSec: 185 },
+      verdicts: SAMPLE_VERDICTS,
     });
 
     await act(async () => {
@@ -70,12 +112,39 @@ describe('Side Panel App', () => {
     });
 
     expect(container.textContent).toContain('Science Explained');
+    expect(container.textContent).toContain('OpenRouter');
     expect(container.textContent).toContain('01:05 / 03:05');
-    expect(container.textContent).toContain('Captions loaded and ready for fact-checking.');
+    expect(container.textContent).toContain('Checked 0:00–03:05');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+    // Claim 2 is active at 65s.
+    expect(
+      container.querySelector('[data-claim-id="vid-1:c2"]')?.getAttribute('data-active'),
+    ).toBe('true');
+
+    // Filter to False -> only Claim 2 remains.
+    const falseFilter = Array.from(container.querySelectorAll('nav button')).find((b) =>
+      b.textContent?.includes('False (1)'),
+    ) as HTMLButtonElement | undefined;
+    await act(async () => {
+      falseFilter?.click();
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('Claim two is false.');
+    expect(container.textContent).not.toContain('Claim one is true.');
+
+    // Clicking the timestamp jumps the YouTube player to 60s.
+    const tsBtn = container.querySelector('article button') as HTMLButtonElement;
+    await act(async () => {
+      tsBtn.click();
+      await flushAsync();
+    });
+    expect(seekRequests).toEqual([
+      { type: 'SEEK_VIDEO', videoId: 'vid-1', timeSec: 60, tabId: 1 },
+    ]);
   });
 
-  it('renders the exact NO_CAPTIONS fallback message', async () => {
+  it('shows exact NO_CAPTIONS message and AUTH_REQUIRED OnboardingGate', async () => {
     tabStates.set(1, {
       videoId: 'vid-nocap',
       title: 'Uncaptioned Clip',
@@ -93,15 +162,67 @@ describe('Side Panel App', () => {
 
     expect(container.textContent).toContain('live transcriptless fact checking coming soon!');
     expect(document.documentElement.classList.contains('dark')).toBe(false);
+
+    await act(async () => {
+      await fakeBrowser.runtime.onMessage.trigger(
+        {
+          type: 'STATE_BROADCAST',
+          tabId: 1,
+          snapshot: {
+            videoId: 'vid-auth',
+            title: 'Needs Provider',
+            durationSec: 120,
+            currentTimeSec: 0,
+            theme: 'dark',
+            status: { state: 'AUTH_REQUIRED' },
+            verdicts: [],
+          },
+        },
+        {},
+      );
+      await flushAsync();
+    });
+
+    expect(container.textContent).toContain('Connect a free AI provider');
   });
 
-  it('renders AUTH_REQUIRED and READY cached verdict summary states', async () => {
+  it('shows RATE_LIMITED banner with 1-click Switch Provider while keeping verified claims visible', async () => {
     tabStates.set(1, {
-      videoId: 'vid-auth',
-      title: 'Needs Provider',
-      durationSec: 120,
-      currentTimeSec: 0,
+      videoId: 'vid-1',
+      title: 'Long Video',
+      durationSec: 1800,
+      currentTimeSec: 30,
       theme: 'dark',
+      status: { state: 'RATE_LIMITED', provider: 'openrouter', detail: 'Daily 50 RPD hit.' },
+      verdicts: [SAMPLE_VERDICTS[0]!],
+    });
+
+    await act(async () => {
+      root.render(<App />);
+      await flushAsync();
+    });
+
+    expect(container.textContent).toContain('OpenRouter hit its rate limit');
+    expect(container.textContent).toContain('Claim one is true.');
+
+    const switchBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Switch Provider'),
+    );
+    await act(async () => {
+      switchBtn?.click();
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('Active AI Provider');
+  });
+
+  it('ignores STATE_BROADCAST from other tabs and reacts to tabs.onActivated', async () => {
+    tabStates.set(1, createIdleSnapshot('dark'));
+    tabStates.set(2, {
+      videoId: 'vid-tab-2',
+      title: 'Second Tab',
+      durationSec: 240,
+      currentTimeSec: 90,
+      theme: 'light',
       status: { state: 'AUTH_REQUIRED' },
       verdicts: [],
     });
@@ -111,57 +232,8 @@ describe('Side Panel App', () => {
       await flushAsync();
     });
 
-    expect(container.textContent).toContain('Connect a free AI provider');
-
-    await act(async () => {
-      await fakeBrowser.runtime.onMessage.trigger(
-        {
-          type: 'STATE_BROADCAST',
-          tabId: 1,
-          snapshot: {
-            videoId: 'vid-ready',
-            title: 'Cached Clip',
-            durationSec: 120,
-            currentTimeSec: 12,
-            theme: 'dark',
-            status: { state: 'READY', checkedUpToSec: 120, totalDurationSec: 120 },
-            verdicts: [
-              {
-                id: 'v-1',
-                videoId: 'vid-ready',
-                startSec: 10,
-                endSec: 15,
-                claimText: 'Claim 1',
-                verdict: 'true',
-                explanation: 'Confirmed.',
-                sources: [],
-                providerUsed: 'gemini',
-                modelUsed: 'gemini-3.5-flash-lite',
-                checkedAt: 1000,
-              },
-            ],
-          },
-        },
-        {},
-      );
-      await flushAsync();
-    });
-
-    expect(container.textContent).toContain('1 cached verdict loaded.');
-  });
-
-  it('updates on STATE_BROADCAST for active tab only and ignores other tabs', async () => {
-    tabStates.set(1, createIdleSnapshot('dark'));
-
-    await act(async () => {
-      root.render(<App />);
-      await flushAsync();
-    });
-
-    expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(container.textContent).toContain('Open a YouTube video with English captions to begin.');
 
-    // Broadcast for another tab must be ignored.
     await act(async () => {
       await fakeBrowser.runtime.onMessage.trigger(
         {
@@ -181,54 +253,27 @@ describe('Side Panel App', () => {
       );
       await flushAsync();
     });
-
     expect(container.textContent).not.toContain('Other Tab Video');
-    expect(document.documentElement.classList.contains('dark')).toBe(true);
 
-    // Broadcast for active tab applies immediately.
+    activeTabId = 2;
     await act(async () => {
-      await fakeBrowser.runtime.onMessage.trigger(
-        {
-          type: 'STATE_BROADCAST',
-          tabId: 1,
-          snapshot: {
-            videoId: 'vid-active',
-            title: 'Active Tab Video',
-            durationSec: 200,
-            currentTimeSec: 30,
-            theme: 'light',
-            status: { state: 'IDLE' },
-            verdicts: [],
-          },
-        },
-        {},
-      );
+      await fakeBrowser.tabs.onActivated.trigger({ tabId: 2, windowId: 1 });
       await flushAsync();
     });
-
-    expect(container.textContent).toContain('Active Tab Video');
-    expect(container.textContent).toContain('00:30 / 03:20');
+    expect(container.textContent).toContain('Second Tab');
+    expect(container.textContent).toContain('01:30 / 04:00');
     expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 
-  it('re-fetches state when browser.tabs.onActivated switches tabs', async () => {
+  it('highlights the claim named by HIGHLIGHT_CLAIM and resets filter to All', async () => {
     tabStates.set(1, {
-      videoId: 'vid-tab-1',
-      title: 'First Tab',
-      durationSec: 100,
+      videoId: 'vid-1',
+      title: 'Science Explained',
+      durationSec: 185,
       currentTimeSec: 5,
       theme: 'dark',
-      status: { state: 'IDLE' },
-      verdicts: [],
-    });
-    tabStates.set(2, {
-      videoId: 'vid-tab-2',
-      title: 'Second Tab',
-      durationSec: 240,
-      currentTimeSec: 90,
-      theme: 'light',
-      status: { state: 'AUTH_REQUIRED' },
-      verdicts: [],
+      status: { state: 'READY', checkedUpToSec: 185, totalDurationSec: 185 },
+      verdicts: SAMPLE_VERDICTS,
     });
 
     await act(async () => {
@@ -236,18 +281,16 @@ describe('Side Panel App', () => {
       await flushAsync();
     });
 
-    expect(container.textContent).toContain('First Tab');
-    expect(document.documentElement.classList.contains('dark')).toBe(true);
-
-    activeTabId = 2;
     await act(async () => {
-      await fakeBrowser.tabs.onActivated.trigger({ tabId: 2, windowId: 1 });
+      await fakeBrowser.runtime.onMessage.trigger(
+        { type: 'HIGHLIGHT_CLAIM', videoId: 'vid-1', claimId: 'vid-1:c2' },
+        {},
+      );
       await flushAsync();
     });
 
-    expect(container.textContent).toContain('Second Tab');
-    expect(container.textContent).toContain('01:30 / 04:00');
-    expect(container.textContent).toContain('Connect a free AI provider');
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(
+      container.querySelector('[data-claim-id="vid-1:c2"]')?.getAttribute('data-active'),
+    ).toBe('true');
   });
 });

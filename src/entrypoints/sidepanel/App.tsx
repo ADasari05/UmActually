@@ -1,19 +1,66 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import ClaimCard from '@/components/ClaimCard';
 import OnboardingGate from '@/components/OnboardingGate';
 import SettingsView from '@/components/SettingsView';
 import { isRuntimeMessage, sendRuntimeMessage } from '@/lib/messaging';
 import { runPuterChat } from '@/lib/providers/puter';
-import { createIdleSnapshot, type VideoStateSnapshot } from '@/lib/types';
+import { getProviderSettings, onSettingsChanged } from '@/lib/storage/settings';
+import {
+  createIdleSnapshot,
+  type ProviderId,
+  type VerdictType,
+  type VideoStateSnapshot,
+} from '@/lib/types';
 import { formatTimestamp } from '@/lib/youtube/captions';
+import { findActiveVerdictAtTime } from '@/lib/youtube/overlay';
+
+type FilterId = 'all' | VerdictType;
+
+const FILTER_ORDER: readonly FilterId[] = ['all', 'false', 'misleading', 'true', 'unverified'];
+
+const FILTER_LABELS: Record<FilterId, string> = {
+  all: 'All',
+  false: 'False',
+  misleading: 'Misleading',
+  true: 'True',
+  unverified: 'Unverified',
+};
+
+const PROVIDER_SHORT_LABELS: Record<ProviderId, string> = {
+  openrouter: 'OpenRouter',
+  gemini: 'Gemini',
+  puter: 'Puter.js',
+};
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<VideoStateSnapshot>(() => createIdleSnapshot());
+  const [activeProvider, setActiveProvider] = useState<ProviderId | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [filter, setFilter] = useState<FilterId>('all');
+  const [highlightedClaimId, setHighlightedClaimId] = useState<string | null>(null);
+  const [autoScrollEnabled, setAutoScrollEnabled] = useState(true);
+
   const activeTabIdRef = useRef<number | null>(null);
+  const feedRef = useRef<HTMLElement | null>(null);
+  const lastScrolledIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', snapshot.theme === 'dark');
   }, [snapshot.theme]);
+
+  useEffect(() => {
+    let active = true;
+    void getProviderSettings().then((s) => {
+      if (active) setActiveProvider(s.activeProvider);
+    });
+    const unsubscribe = onSettingsChanged((s) => {
+      setActiveProvider(s.activeProvider);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -24,6 +71,9 @@ export default function App() {
         const next = await sendRuntimeMessage({ type: 'GET_VIDEO_STATE', tabId });
         if (!cancelled && activeTabIdRef.current === tabId) {
           setSnapshot(next);
+          setFilter('all');
+          setHighlightedClaimId(null);
+          setAutoScrollEnabled(true);
         }
       } catch {
         // Ignore transient background wake errors during panel mount.
@@ -45,6 +95,13 @@ export default function App() {
       if (!isRuntimeMessage(message)) return false;
       if (message.type === 'STATE_BROADCAST' && message.tabId === activeTabIdRef.current) {
         setSnapshot(message.snapshot);
+        return false;
+      }
+      if (message.type === 'HIGHLIGHT_CLAIM') {
+        setShowSettings(false);
+        setFilter('all');
+        setHighlightedClaimId(message.claimId);
+        setAutoScrollEnabled(true);
         return false;
       }
       if (message.type === 'PUTER_CHAT_REQUEST') {
@@ -73,85 +130,310 @@ export default function App() {
     };
   }, []);
 
-  const renderBody = () => {
-    if (showSettings) {
-      return <SettingsView onClose={() => setShowSettings(false)} />;
+  const counts = useMemo(() => {
+    const tally: Record<FilterId, number> = {
+      all: snapshot.verdicts.length,
+      false: 0,
+      misleading: 0,
+      true: 0,
+      unverified: 0,
+    };
+    for (const verdict of snapshot.verdicts) {
+      tally[verdict.verdict] += 1;
     }
+    return tally;
+  }, [snapshot.verdicts]);
 
-    if (snapshot.status.state === 'NO_CAPTIONS') {
+  const filteredVerdicts = useMemo(() => {
+    if (filter === 'all') return snapshot.verdicts;
+    return snapshot.verdicts.filter((v) => v.verdict === filter);
+  }, [snapshot.verdicts, filter]);
+
+  const activePlaybackVerdict = useMemo(
+    () => findActiveVerdictAtTime(snapshot.verdicts, snapshot.currentTimeSec),
+    [snapshot.verdicts, snapshot.currentTimeSec],
+  );
+
+  const activeClaimId = highlightedClaimId ?? activePlaybackVerdict?.id ?? null;
+
+  useEffect(() => {
+    if (!autoScrollEnabled || !activeClaimId || showSettings) return;
+    if (lastScrolledIdRef.current === activeClaimId) return;
+    const container = feedRef.current;
+    if (!container) return;
+    const el = Array.from(container.querySelectorAll('[data-claim-id]')).find(
+      (node) => node.getAttribute('data-claim-id') === activeClaimId,
+    );
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      lastScrolledIdRef.current = activeClaimId;
+    }
+  }, [activeClaimId, autoScrollEnabled, showSettings]);
+
+  const handleSeek = (timeSec: number): void => {
+    if (!snapshot.videoId) return;
+    void sendRuntimeMessage({
+      type: 'SEEK_VIDEO',
+      videoId: snapshot.videoId,
+      timeSec,
+      tabId: activeTabIdRef.current ?? undefined,
+    }).catch(() => {});
+  };
+
+  const handleRetry = (): void => {
+    if (!snapshot.videoId) return;
+    void sendRuntimeMessage({ type: 'RETRY_VIDEO', videoId: snapshot.videoId }).catch(() => {});
+  };
+
+  const renderProgressText = (): string | null => {
+    if (snapshot.status.state === 'PROCESSING') {
+      return `Checking… ${
+        snapshot.status.checkedUpToSec > 0
+          ? `Checked 0:00–${formatTimestamp(snapshot.status.checkedUpToSec)}`
+          : 'Analyzing transcript'
+      }`;
+    }
+    if (snapshot.status.state === 'READY' && snapshot.status.checkedUpToSec > 0) {
+      return `Checked 0:00–${formatTimestamp(snapshot.status.checkedUpToSec)}`;
+    }
+    return null;
+  };
+
+  const renderFeed = () => {
+    if (snapshot.verdicts.length === 0) {
+      if (snapshot.status.state === 'PROCESSING') {
+        return (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-300"
+          >
+            Analyzing claims in this section and checking official sources…
+          </div>
+        );
+      }
+      if (snapshot.status.state === 'READY') {
+        return (
+          <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-300">
+            No verifiable factual claims found in this video.
+          </div>
+        );
+      }
       return (
-        <div
-          role="status"
-          aria-live="polite"
-          className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
-        >
-          {snapshot.status.message}
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-300">
+          Ready to check claims in this video.
         </div>
       );
     }
 
-    if (snapshot.status.state === 'AUTH_REQUIRED') {
-      return <OnboardingGate onConnected={() => setShowSettings(false)} />;
-    }
-
-    if (snapshot.status.state === 'READY') {
+    if (filteredVerdicts.length === 0) {
       return (
-        <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
-          {snapshot.verdicts.length === 0
-            ? 'No cached claims found for this video.'
-            : `${snapshot.verdicts.length} cached verdict${snapshot.verdicts.length === 1 ? '' : 's'} loaded.`}
-        </div>
-      );
-    }
-
-    if (snapshot.videoId) {
-      return (
-        <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
-          Captions loaded and ready for fact-checking.
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-400">
+          No {FILTER_LABELS[filter].toLowerCase()} claims in this video yet.
         </div>
       );
     }
 
     return (
-      <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
-        Open a YouTube video with English captions to begin.
+      <div className="space-y-2.5">
+        {!autoScrollEnabled && (
+          <button
+            type="button"
+            onClick={() => setAutoScrollEnabled(true)}
+            className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-[#212121] dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            Resume playback sync
+          </button>
+        )}
+        {filteredVerdicts.map((verdict) => (
+          <ClaimCard
+            key={verdict.id}
+            verdict={verdict}
+            isActive={verdict.id === activeClaimId}
+            onSeek={handleSeek}
+          />
+        ))}
       </div>
     );
   };
 
+  const renderBody = () => {
+    if (showSettings) {
+      return <SettingsView onClose={() => setShowSettings(false)} />;
+    }
+
+    switch (snapshot.status.state) {
+      case 'NO_CAPTIONS':
+        return (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            <h2 className="mb-1 text-sm font-semibold">No English captions found</h2>
+            <p className="text-xs leading-relaxed">{snapshot.status.message}</p>
+          </div>
+        );
+
+      case 'AUTH_REQUIRED':
+        return <OnboardingGate onConnected={() => setShowSettings(false)} />;
+
+      case 'RATE_LIMITED':
+        return (
+          <div className="space-y-3">
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 break-words dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <p className="font-semibold">
+                {PROVIDER_SHORT_LABELS[snapshot.status.provider]} hit its rate limit
+              </p>
+              <p className="mt-1 opacity-90">{snapshot.status.detail}</p>
+              <div className="mt-2.5 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(true)}
+                  className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
+                >
+                  Switch Provider
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  className="rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-medium text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+                >
+                  Retry
+                </button>
+              </div>
+            </div>
+            {snapshot.verdicts.length > 0 && renderFeed()}
+          </div>
+        );
+
+      case 'ERROR':
+        return (
+          <div className="space-y-3">
+            <div
+              role="alert"
+              className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-900 break-words dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+            >
+              <p className="font-semibold">Could not finish checking this video</p>
+              <p className="mt-1 opacity-90">{snapshot.status.detail}</p>
+              <button
+                type="button"
+                onClick={handleRetry}
+                className="mt-2.5 rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
+              >
+                Retry
+              </button>
+            </div>
+            {snapshot.verdicts.length > 0 && renderFeed()}
+          </div>
+        );
+
+      case 'PROCESSING':
+      case 'READY':
+      case 'IDLE':
+        if (!snapshot.videoId) {
+          return (
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-300">
+              <p>Open a YouTube video with English captions to begin.</p>
+              <a
+                href="https://www.youtube.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-2.5 inline-block rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+              >
+                Open YouTube
+              </a>
+            </div>
+          );
+        }
+        return renderFeed();
+    }
+  };
+
+  const progressText = renderProgressText();
+  const showFilters = !showSettings && snapshot.verdicts.length > 0;
+
   return (
-    <div className="min-h-screen bg-white p-4 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-      <header className="mb-4 border-b border-zinc-200 pb-3 dark:border-zinc-800">
+    <div className="flex h-dvh flex-col overflow-hidden bg-white text-zinc-900 dark:bg-[#0f0f0f] dark:text-zinc-100">
+      <header className="shrink-0 border-b border-zinc-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-[#0f0f0f]">
         <div className="flex items-center justify-between gap-2">
-          <h1 className="text-lg font-semibold tracking-tight">UmActually</h1>
+          <div className="flex min-w-0 items-center gap-2">
+            <h1 className="text-base font-semibold tracking-tight">UmActually</h1>
+            {activeProvider && (
+              <span className="truncate rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium text-zinc-700 dark:bg-[#212121] dark:text-zinc-300">
+                {PROVIDER_SHORT_LABELS[activeProvider]}
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => setShowSettings((prev) => !prev)}
-            className="rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="shrink-0 rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             {showSettings ? 'Done' : 'Settings'}
           </button>
         </div>
+
         {snapshot.videoId ? (
           <div className="mt-2">
             <p
               title={snapshot.title || snapshot.videoId}
-              className="line-clamp-2 text-sm font-medium text-zinc-800 dark:text-zinc-200"
+              className="line-clamp-2 text-sm font-medium leading-snug text-zinc-900 dark:text-zinc-100"
             >
               {snapshot.title || snapshot.videoId}
             </p>
-            <p className="mt-0.5 text-xs tabular-nums text-zinc-600 dark:text-zinc-400">
-              {formatTimestamp(snapshot.currentTimeSec)}
-              {snapshot.durationSec > 0 ? ` / ${formatTimestamp(snapshot.durationSec)}` : ''}
-            </p>
+            <div className="mt-1 flex items-center justify-between gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+              <span className="tabular-nums">
+                {formatTimestamp(snapshot.currentTimeSec)}
+                {snapshot.durationSec > 0 ? ` / ${formatTimestamp(snapshot.durationSec)}` : ''}
+              </span>
+              {progressText && <span className="truncate">{progressText}</span>}
+            </div>
           </div>
         ) : (
-          <p className="text-xs text-zinc-600 dark:text-zinc-400">
+          <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
             Playback-synced YouTube fact-checking
           </p>
         )}
+
+        {showFilters && (
+          <nav aria-label="Filter claims by verdict" className="mt-2.5 flex flex-wrap gap-1.5">
+            {FILTER_ORDER.map((id) => {
+              const isSelected = filter === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => setFilter(id)}
+                  className={`rounded-full border px-2 py-0.5 text-xs font-medium transition ${
+                    isSelected
+                      ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'border-zinc-300 bg-transparent text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  {FILTER_LABELS[id]} ({counts[id]})
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </header>
-      <main>{renderBody()}</main>
+
+      <main
+        ref={feedRef}
+        onWheel={() => {
+          if (snapshot.verdicts.length > 0 && autoScrollEnabled) {
+            setAutoScrollEnabled(false);
+          }
+        }}
+        className="flex-1 overflow-y-auto overscroll-contain p-4"
+      >
+        {renderBody()}
+      </main>
     </div>
   );
 }
