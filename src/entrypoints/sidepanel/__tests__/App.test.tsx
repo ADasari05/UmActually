@@ -71,7 +71,7 @@ describe('Side Panel App', () => {
 
     expect(container.textContent).toContain('Science Explained');
     expect(container.textContent).toContain('01:05 / 03:05');
-    expect(container.textContent).toContain('Captions loaded and ready for verification pipeline.');
+    expect(container.textContent).toContain('Captions loaded and ready for fact-checking.');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
   });
 
@@ -111,7 +111,7 @@ describe('Side Panel App', () => {
       await flushAsync();
     });
 
-    expect(container.textContent).toContain('English captions detected.');
+    expect(container.textContent).toContain('Connect a free AI provider');
 
     await act(async () => {
       await fakeBrowser.runtime.onMessage.trigger(
@@ -247,7 +247,7 @@ describe('Side Panel App', () => {
 
     expect(container.textContent).toContain('Second Tab');
     expect(container.textContent).toContain('01:30 / 04:00');
-    expect(container.textContent).toContain('English captions detected.');
+    expect(container.textContent).toContain('Connect a free AI provider');
     expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 });

@@ -1,0 +1,463 @@
+import { useEffect, useState } from 'react';
+import { sendRuntimeMessage } from '@/lib/messaging';
+import { validateGeminiApiKey, GEMINI_PRESET_MODELS } from '@/lib/providers/gemini';
+import {
+  OPENROUTER_PRESET_MODELS,
+  fetchOpenRouterKeyQuota,
+  type OpenRouterQuota,
+} from '@/lib/providers/openrouter';
+import {
+  PUTER_PRESET_MODELS,
+  listPuterModels,
+  signInPuter,
+  signOutPuter,
+} from '@/lib/providers/puter';
+import { clearVideoCache } from '@/lib/storage/cache';
+import {
+  DEFAULT_MODELS,
+  disconnectProvider,
+  getProviderSettings,
+  isProviderConfigured,
+  setActiveProvider,
+  updateProviderSettings,
+} from '@/lib/storage/settings';
+import type { ProviderId, ProviderSettings } from '@/lib/types';
+
+export interface SettingsViewProps {
+  onClose: () => void;
+  validateGeminiKeyFn?: typeof validateGeminiApiKey;
+  signInPuterFn?: typeof signInPuter;
+  listPuterModelsFn?: typeof listPuterModels;
+  fetchOpenRouterQuotaFn?: typeof fetchOpenRouterKeyQuota;
+  clearCacheFn?: typeof clearVideoCache;
+}
+
+const PROVIDER_LABELS: Record<ProviderId, string> = {
+  openrouter: 'OpenRouter',
+  gemini: 'Google AI Studio',
+  puter: 'Puter.js',
+};
+
+export default function SettingsView({
+  onClose,
+  validateGeminiKeyFn = validateGeminiApiKey,
+  signInPuterFn = signInPuter,
+  listPuterModelsFn = listPuterModels,
+  fetchOpenRouterQuotaFn = fetchOpenRouterKeyQuota,
+  clearCacheFn = clearVideoCache,
+}: SettingsViewProps) {
+  const [settings, setSettings] = useState<ProviderSettings>({ activeProvider: null });
+  const [geminiKeyInput, setGeminiKeyInput] = useState('');
+  const [puterModels, setPuterModels] = useState<string[]>([...PUTER_PRESET_MODELS]);
+  const [openRouterQuota, setOpenRouterQuota] = useState<OpenRouterQuota | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const loaded = await getProviderSettings();
+      if (!active) return;
+      setSettings(loaded);
+
+      if (loaded.openrouter?.apiKey) {
+        const quota = await fetchOpenRouterQuotaFn(loaded.openrouter.apiKey);
+        if (active) setOpenRouterQuota(quota);
+      }
+
+      if (loaded.puter?.connected) {
+        const models = await listPuterModelsFn();
+        if (active) setPuterModels(models);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [fetchOpenRouterQuotaFn, listPuterModelsFn]);
+
+  const notifyUpdated = async (): Promise<void> => {
+    await sendRuntimeMessage({ type: 'SETTINGS_UPDATED' }).catch(() => {});
+  };
+
+  const handleSelectActive = async (provider: ProviderId): Promise<void> => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const next = await setActiveProvider(provider);
+      setSettings(next);
+      await notifyUpdated();
+      setStatusMessage(`Switched active provider to ${PROVIDER_LABELS[provider]}.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Cannot activate this provider.');
+    }
+  };
+
+  const handleConnectOpenRouter = async (): Promise<void> => {
+    setBusy('openrouter');
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const result = await sendRuntimeMessage({ type: 'CONNECT_OPENROUTER' });
+      if (!result?.ok) {
+        setErrorMessage(result?.error || 'Could not connect OpenRouter.');
+        return;
+      }
+      const next = await getProviderSettings();
+      setSettings(next);
+      if (next.openrouter?.apiKey) {
+        setOpenRouterQuota(await fetchOpenRouterQuotaFn(next.openrouter.apiKey));
+      }
+      await notifyUpdated();
+      setStatusMessage('Connected OpenRouter.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSaveGeminiKey = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault();
+    setBusy('gemini');
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const trimmed = geminiKeyInput.trim();
+      const validation = await validateGeminiKeyFn(trimmed);
+      if (!validation.ok) {
+        setErrorMessage(validation.error || 'Invalid Gemini API key.');
+        return;
+      }
+      const next = await updateProviderSettings((current) => ({
+        ...current,
+        activeProvider: 'gemini',
+        gemini: {
+          apiKey: trimmed,
+          model: current.gemini?.model || DEFAULT_MODELS.gemini,
+        },
+      }));
+      setSettings(next);
+      setGeminiKeyInput('');
+      await notifyUpdated();
+      setStatusMessage('Connected Google AI Studio.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleConnectPuter = async (): Promise<void> => {
+    setBusy('puter');
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const result = await signInPuterFn();
+      if (!result.ok) {
+        setErrorMessage(result.error || 'Could not sign in to Puter.js.');
+        return;
+      }
+      const next = await updateProviderSettings((current) => ({
+        ...current,
+        activeProvider: 'puter',
+        puter: {
+          connected: true,
+          model: current.puter?.model || DEFAULT_MODELS.puter,
+        },
+      }));
+      setSettings(next);
+      setPuterModels(await listPuterModelsFn());
+      await notifyUpdated();
+      setStatusMessage('Connected Puter.js.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDisconnect = async (provider: ProviderId): Promise<void> => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    if (provider === 'puter') {
+      await signOutPuter();
+    }
+    const next = await disconnectProvider(provider);
+    setSettings(next);
+    if (provider === 'openrouter') setOpenRouterQuota(null);
+    await notifyUpdated();
+    setStatusMessage(`Disconnected ${PROVIDER_LABELS[provider]}.`);
+  };
+
+  const handleModelChange = async (provider: ProviderId, model: string): Promise<void> => {
+    const trimmed = model.trim() || DEFAULT_MODELS[provider];
+    const next = await updateProviderSettings((current) => {
+      if (provider === 'openrouter' && current.openrouter) {
+        return { ...current, openrouter: { ...current.openrouter, model: trimmed } };
+      }
+      if (provider === 'gemini' && current.gemini) {
+        return { ...current, gemini: { ...current.gemini, model: trimmed } };
+      }
+      if (provider === 'puter' && current.puter) {
+        return { ...current, puter: { ...current.puter, model: trimmed } };
+      }
+      return current;
+    });
+    setSettings(next);
+  };
+
+  const handleClearCache = async (): Promise<void> => {
+    setBusy('cache');
+    setErrorMessage(null);
+    try {
+      await clearCacheFn();
+      setStatusMessage('Cleared cached videos.');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to clear cache.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <section aria-labelledby="settings-title" className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2
+          id="settings-title"
+          className="text-base font-semibold text-zinc-900 dark:text-zinc-100"
+        >
+          Settings
+        </h2>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+        >
+          Back
+        </button>
+      </div>
+
+      {statusMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+        >
+          {statusMessage}
+        </div>
+      )}
+
+      {errorMessage && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 break-words dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+        >
+          {errorMessage}
+        </div>
+      )}
+
+      <fieldset className="space-y-3">
+        <legend className="mb-1 text-xs font-medium text-zinc-600 dark:text-zinc-400">
+          Active AI Provider (manual switching only)
+        </legend>
+
+        {/* OpenRouter */}
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
+              <input
+                type="radio"
+                name="active-provider"
+                checked={settings.activeProvider === 'openrouter'}
+                disabled={!isProviderConfigured(settings, 'openrouter')}
+                onChange={() => void handleSelectActive('openrouter')}
+              />
+              OpenRouter
+            </label>
+            {isProviderConfigured(settings, 'openrouter') ? (
+              <button
+                type="button"
+                onClick={() => void handleDisconnect('openrouter')}
+                className="text-xs text-red-700 hover:underline dark:text-red-400"
+              >
+                Disconnect
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void handleConnectOpenRouter()}
+                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-950"
+              >
+                {busy === 'openrouter' ? 'Connecting…' : 'Connect'}
+              </button>
+            )}
+          </div>
+          {openRouterQuota && (
+            <p className="mt-1.5 text-xs text-zinc-600 dark:text-zinc-400">
+              Daily free requests: {openRouterQuota.remaining} / {openRouterQuota.limit} remaining
+            </p>
+          )}
+          {isProviderConfigured(settings, 'openrouter') && (
+            <div className="mt-2 space-y-1">
+              <label className="block text-xs text-zinc-600 dark:text-zinc-400" htmlFor="or-model">
+                Model
+              </label>
+              <input
+                id="or-model"
+                list="openrouter-models"
+                value={settings.openrouter?.model ?? DEFAULT_MODELS.openrouter}
+                onChange={(e) => void handleModelChange('openrouter', e.target.value)}
+                className="w-full rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+              <datalist id="openrouter-models">
+                {OPENROUTER_PRESET_MODELS.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </div>
+          )}
+        </div>
+
+        {/* Google AI Studio */}
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
+              <input
+                type="radio"
+                name="active-provider"
+                checked={settings.activeProvider === 'gemini'}
+                disabled={!isProviderConfigured(settings, 'gemini')}
+                onChange={() => void handleSelectActive('gemini')}
+              />
+              Google AI Studio (BYOK)
+            </label>
+            {isProviderConfigured(settings, 'gemini') && (
+              <button
+                type="button"
+                onClick={() => void handleDisconnect('gemini')}
+                className="text-xs text-red-700 hover:underline dark:text-red-400"
+              >
+                Disconnect
+              </button>
+            )}
+          </div>
+          {!isProviderConfigured(settings, 'gemini') ? (
+            <form onSubmit={(e) => void handleSaveGeminiKey(e)} className="mt-2 flex gap-2">
+              <input
+                type="password"
+                value={geminiKeyInput}
+                onChange={(e) => setGeminiKeyInput(e.target.value)}
+                placeholder="Paste AI Studio API key"
+                aria-label="Google AI Studio API key"
+                className="min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+              <button
+                type="submit"
+                disabled={busy !== null}
+                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-950"
+              >
+                {busy === 'gemini' ? 'Checking…' : 'Save'}
+              </button>
+            </form>
+          ) : (
+            <div className="mt-2 space-y-1">
+              <label className="block text-xs text-zinc-600 dark:text-zinc-400" htmlFor="gm-model">
+                Model
+              </label>
+              <input
+                id="gm-model"
+                list="gemini-models"
+                value={settings.gemini?.model ?? DEFAULT_MODELS.gemini}
+                onChange={(e) => void handleModelChange('gemini', e.target.value)}
+                className="w-full rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+              <datalist id="gemini-models">
+                {GEMINI_PRESET_MODELS.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </div>
+          )}
+        </div>
+
+        {/* Puter.js */}
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
+              <input
+                type="radio"
+                name="active-provider"
+                checked={settings.activeProvider === 'puter'}
+                disabled={!isProviderConfigured(settings, 'puter')}
+                onChange={() => void handleSelectActive('puter')}
+              />
+              Puter.js
+            </label>
+            {isProviderConfigured(settings, 'puter') ? (
+              <button
+                type="button"
+                onClick={() => void handleDisconnect('puter')}
+                className="text-xs text-red-700 hover:underline dark:text-red-400"
+              >
+                Disconnect
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void handleConnectPuter()}
+                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-950"
+              >
+                {busy === 'puter' ? 'Connecting…' : 'Connect'}
+              </button>
+            )}
+          </div>
+          {isProviderConfigured(settings, 'puter') && (
+            <div className="mt-2 space-y-1">
+              <p className="text-xs text-amber-800 dark:text-amber-300">
+                Keep this Side Panel open when using Puter.js.
+              </p>
+              <label className="block text-xs text-zinc-600 dark:text-zinc-400" htmlFor="pt-model">
+                Model
+              </label>
+              <select
+                id="pt-model"
+                value={settings.puter?.model ?? DEFAULT_MODELS.puter}
+                onChange={(e) => void handleModelChange('puter', e.target.value)}
+                className="w-full rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                {puterModels.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+      </fieldset>
+
+      <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">Local Cache</p>
+            <p className="text-xs text-zinc-600 dark:text-zinc-400">
+              Remove saved verdicts for previously checked videos.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => void handleClearCache()}
+            className="shrink-0 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            {busy === 'cache' ? 'Clearing…' : 'Clear Cached Videos'}
+          </button>
+        </div>
+      </div>
+
+      <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+        API keys are kept strictly in <code className="font-mono">chrome.storage.local</code>.
+        Free AI tiers may log prompts to improve models; only public YouTube transcript segments
+        are transmitted.
+      </p>
+    </section>
+  );
+}

@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
+import OnboardingGate from '@/components/OnboardingGate';
+import SettingsView from '@/components/SettingsView';
 import { isRuntimeMessage, sendRuntimeMessage } from '@/lib/messaging';
+import { runPuterChat } from '@/lib/providers/puter';
 import { createIdleSnapshot, type VideoStateSnapshot } from '@/lib/types';
 import { formatTimestamp } from '@/lib/youtube/captions';
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<VideoStateSnapshot>(() => createIdleSnapshot());
+  const [showSettings, setShowSettings] = useState(false);
   const activeTabIdRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -33,10 +37,23 @@ export default function App() {
       }
     };
 
-    const onRuntimeMessage = (message: unknown): boolean => {
+    const onRuntimeMessage = (
+      message: unknown,
+      _sender: unknown,
+      sendResponse: (response: unknown) => void,
+    ): boolean => {
       if (!isRuntimeMessage(message)) return false;
       if (message.type === 'STATE_BROADCAST' && message.tabId === activeTabIdRef.current) {
         setSnapshot(message.snapshot);
+        return false;
+      }
+      if (message.type === 'PUTER_CHAT_REQUEST') {
+        void runPuterChat({
+          model: message.model,
+          systemPrompt: message.systemPrompt,
+          userPrompt: message.userPrompt,
+        }).then((result) => sendResponse(result));
+        return true;
       }
       return false;
     };
@@ -57,25 +74,24 @@ export default function App() {
   }, []);
 
   const renderBody = () => {
+    if (showSettings) {
+      return <SettingsView onClose={() => setShowSettings(false)} />;
+    }
+
     if (snapshot.status.state === 'NO_CAPTIONS') {
       return (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+        >
           {snapshot.status.message}
         </div>
       );
     }
 
     if (snapshot.status.state === 'AUTH_REQUIRED') {
-      return (
-        <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
-          <p className="font-medium text-zinc-900 dark:text-zinc-100">
-            English captions detected.
-          </p>
-          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-            Connect an AI provider (coming in Phase 3) to start fact-checking.
-          </p>
-        </div>
-      );
+      return <OnboardingGate onConnected={() => setShowSettings(false)} />;
     }
 
     if (snapshot.status.state === 'READY') {
@@ -91,7 +107,7 @@ export default function App() {
     if (snapshot.videoId) {
       return (
         <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
-          Captions loaded and ready for verification pipeline.
+          Captions loaded and ready for fact-checking.
         </div>
       );
     }
@@ -108,22 +124,29 @@ export default function App() {
       <header className="mb-4 border-b border-zinc-200 pb-3 dark:border-zinc-800">
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-lg font-semibold tracking-tight">UmActually</h1>
-          <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium capitalize text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-            {snapshot.theme}
-          </span>
+          <button
+            type="button"
+            onClick={() => setShowSettings((prev) => !prev)}
+            className="rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            {showSettings ? 'Done' : 'Settings'}
+          </button>
         </div>
         {snapshot.videoId ? (
           <div className="mt-2">
-            <p className="truncate text-sm font-medium text-zinc-800 dark:text-zinc-200">
+            <p
+              title={snapshot.title || snapshot.videoId}
+              className="line-clamp-2 text-sm font-medium text-zinc-800 dark:text-zinc-200"
+            >
               {snapshot.title || snapshot.videoId}
             </p>
-            <p className="mt-0.5 font-mono text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="mt-0.5 text-xs tabular-nums text-zinc-600 dark:text-zinc-400">
               {formatTimestamp(snapshot.currentTimeSec)}
               {snapshot.durationSec > 0 ? ` / ${formatTimestamp(snapshot.durationSec)}` : ''}
             </p>
           </div>
         ) : (
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+          <p className="text-xs text-zinc-600 dark:text-zinc-400">
             Playback-synced YouTube fact-checking
           </p>
         )}

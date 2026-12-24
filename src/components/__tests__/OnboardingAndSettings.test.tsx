@@ -1,0 +1,191 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+import OnboardingGate from '@/components/OnboardingGate';
+import SettingsView from '@/components/SettingsView';
+import { isRuntimeMessage } from '@/lib/messaging';
+import { DEFAULT_MODELS, getProviderSettings, saveProviderSettings } from '@/lib/storage/settings';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function flushAsync(): Promise<void> {
+  for (let i = 0; i < 4; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+describe('OnboardingGate and SettingsView user journeys', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    fakeBrowser.reset();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  it('lets a first-time user connect with OpenRouter in 1 click', async () => {
+    const onConnected = vi.fn();
+    fakeBrowser.runtime.onMessage.addListener((msg: unknown) => {
+      if (isRuntimeMessage(msg) && msg.type === 'CONNECT_OPENROUTER') {
+        return Promise.resolve({ ok: true });
+      }
+      if (isRuntimeMessage(msg) && msg.type === 'SETTINGS_UPDATED') {
+        return Promise.resolve({ ok: true });
+      }
+      return undefined;
+    });
+
+    await act(async () => {
+      root.render(<OnboardingGate onConnected={onConnected} />);
+      await flushAsync();
+    });
+
+    expect(container.textContent).toContain('chrome.storage.local');
+    const button = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Connect with OpenRouter'),
+    );
+    expect(button).toBeDefined();
+
+    await act(async () => {
+      button?.click();
+      await flushAsync();
+    });
+
+    expect(onConnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates and saves a Google AI Studio key during onboarding', async () => {
+    const onConnected = vi.fn();
+    const validateGeminiKeyFn = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: 'Google AI Studio rejected this API key.' })
+      .mockResolvedValueOnce({ ok: true });
+
+    fakeBrowser.runtime.onMessage.addListener((msg: unknown) => {
+      if (isRuntimeMessage(msg) && msg.type === 'SETTINGS_UPDATED') {
+        return Promise.resolve({ ok: true });
+      }
+      return undefined;
+    });
+
+    await act(async () => {
+      root.render(
+        <OnboardingGate onConnected={onConnected} validateGeminiKeyFn={validateGeminiKeyFn} />,
+      );
+      await flushAsync();
+    });
+
+    const toggle = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Use Google AI Studio API Key'),
+    );
+    await act(async () => {
+      toggle?.click();
+      await flushAsync();
+    });
+
+    const input = container.querySelector('input[type="password"]') as HTMLInputElement;
+    const form = container.querySelector('form') as HTMLFormElement;
+
+    // Invalid key surfaces inline error and does not proceed.
+    await act(async () => {
+      setInputValue(input, 'bad-key');
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('rejected this API key');
+    expect(onConnected).not.toHaveBeenCalled();
+
+    // Valid key saves to storage.local and proceeds.
+    await act(async () => {
+      setInputValue(input, 'AIza-valid-key');
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await flushAsync();
+    });
+    expect(onConnected).toHaveBeenCalledTimes(1);
+    const saved = await getProviderSettings();
+    expect(saved.activeProvider).toBe('gemini');
+    expect(saved.gemini?.apiKey).toBe('AIza-valid-key');
+  });
+
+  it('supports manual provider switching, disconnect without failover, and cache clearing', async () => {
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+      gemini: { apiKey: 'AIza-1', model: DEFAULT_MODELS.gemini },
+    });
+
+    const clearCacheFn = vi.fn().mockResolvedValue(undefined);
+    const fetchOpenRouterQuotaFn = vi.fn().mockResolvedValue({ used: 5, limit: 50, remaining: 45 });
+
+    fakeBrowser.runtime.onMessage.addListener((msg: unknown) => {
+      if (isRuntimeMessage(msg) && msg.type === 'SETTINGS_UPDATED') {
+        return Promise.resolve({ ok: true });
+      }
+      return undefined;
+    });
+
+    await act(async () => {
+      root.render(
+        <SettingsView
+          onClose={vi.fn()}
+          clearCacheFn={clearCacheFn}
+          fetchOpenRouterQuotaFn={fetchOpenRouterQuotaFn}
+          listPuterModelsFn={vi.fn().mockResolvedValue(['gemini-3.5-flash-lite'])}
+        />,
+      );
+      await flushAsync();
+    });
+
+    expect(container.textContent).toContain('45 / 50 remaining');
+
+    // Manually switch to Gemini.
+    const radios = container.querySelectorAll('input[type="radio"]');
+    await act(async () => {
+      (radios[1] as HTMLInputElement).click();
+      await flushAsync();
+    });
+    expect((await getProviderSettings()).activeProvider).toBe('gemini');
+
+    // Disconnect active provider (Gemini) -> activeProvider becomes null (no silent failover).
+    const geminiDisconnect = Array.from(container.querySelectorAll('button')).filter(
+      (b) => b.textContent === 'Disconnect',
+    )[1];
+    await act(async () => {
+      geminiDisconnect?.click();
+      await flushAsync();
+    });
+    const afterDisconnect = await getProviderSettings();
+    expect(afterDisconnect.activeProvider).toBeNull();
+    expect(afterDisconnect.openrouter?.apiKey).toBe('sk-or-1');
+
+    // Clear cached videos.
+    const clearBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Clear Cached Videos'),
+    );
+    await act(async () => {
+      clearBtn?.click();
+      await flushAsync();
+    });
+    expect(clearCacheFn).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Cleared cached videos.');
+  });
+});

@@ -1,5 +1,6 @@
 import type { UseStore } from 'idb-keyval';
 import { isRuntimeMessage, sendTabMessage } from '@/lib/messaging';
+import { connectOpenRouterPkce } from '@/lib/providers/openrouter';
 import { getCachedVideo } from '@/lib/storage/cache';
 import { getProviderSettings, hasConnectedProvider } from '@/lib/storage/settings';
 import {
@@ -178,6 +179,59 @@ export function setupBackground(options?: { cacheStore?: UseStore }): void {
           timeSec: message.timeSec,
         });
         sendResponse({ ok });
+      })();
+      return true;
+    }
+
+    if (message.type === 'CONNECT_OPENROUTER') {
+      void (async () => {
+        try {
+          await connectOpenRouterPkce();
+          sendResponse({ ok: true });
+        } catch (err) {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'OpenRouter sign-in failed.',
+          });
+        }
+      })();
+      return true;
+    }
+
+    if (message.type === 'SETTINGS_UPDATED') {
+      void (async () => {
+        const settings = await getProviderSettings();
+        const connected = hasConnectedProvider(settings);
+        for (const [tabId, current] of tabStates.entries()) {
+          if (current.videoId && tabCaptions.has(tabId)) {
+            if (!connected && current.status.state !== 'NO_CAPTIONS') {
+              const next: VideoStateSnapshot = {
+                ...current,
+                status: { state: 'AUTH_REQUIRED' },
+              };
+              tabStates.set(tabId, next);
+              broadcastState(tabId, next);
+            } else if (connected && current.status.state === 'AUTH_REQUIRED') {
+              const cached = await getCachedVideo(current.videoId, options?.cacheStore).catch(
+                () => null,
+              );
+              const next: VideoStateSnapshot = {
+                ...current,
+                verdicts: cached?.verdicts ?? [],
+                status: cached
+                  ? {
+                      state: 'READY',
+                      checkedUpToSec: current.durationSec,
+                      totalDurationSec: current.durationSec,
+                    }
+                  : { state: 'IDLE' },
+              };
+              tabStates.set(tabId, next);
+              broadcastState(tabId, next);
+            }
+          }
+        }
+        sendResponse({ ok: true });
       })();
       return true;
     }

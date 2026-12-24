@@ -50,6 +50,9 @@ export type RuntimeMessage =
       videoId: string;
     }
   | {
+      type: 'CONNECT_OPENROUTER';
+    }
+  | {
       type: 'STATE_BROADCAST';
       tabId: number;
       snapshot: VideoStateSnapshot;
@@ -102,6 +105,7 @@ export interface MessageResponseMap {
   SEEK_VIDEO: { ok: boolean };
   SETTINGS_UPDATED: { ok: boolean };
   RETRY_VIDEO: { ok: boolean };
+  CONNECT_OPENROUTER: { ok: boolean; error?: string };
   STATE_BROADCAST: { ok: boolean };
   HIGHLIGHT_CLAIM: { ok: boolean };
   PUTER_CHAT_REQUEST: PuterChatResult;
@@ -117,6 +121,7 @@ const RUNTIME_MESSAGE_TYPES: ReadonlySet<string> = new Set<RuntimeMessage['type'
   'SEEK_VIDEO',
   'SETTINGS_UPDATED',
   'RETRY_VIDEO',
+  'CONNECT_OPENROUTER',
   'STATE_BROADCAST',
   'HIGHLIGHT_CLAIM',
   'PUTER_CHAT_REQUEST',
