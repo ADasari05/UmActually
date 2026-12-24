@@ -1,4 +1,9 @@
+import { createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import PlayerToast from '@/components/PlayerToast';
+import TimelineMarkers from '@/components/TimelineMarkers';
 import { isTabMessage, sendRuntimeMessage } from '@/lib/messaging';
+import type { FactCheckVerdict } from '@/lib/types';
 import {
   YT_BRIDGE_REQUEST_EVENT,
   YT_BRIDGE_RESPONSE_EVENT,
@@ -7,12 +12,174 @@ import {
   selectEnglishCaptionTrack,
   type YouTubePlayerResponse,
 } from '@/lib/youtube/captions';
-import { createYouTubePlayerController, observeYouTubeTheme } from '@/lib/youtube/player';
+import { findActiveVerdictAtTime } from '@/lib/youtube/overlay';
+import {
+  createYouTubePlayerController,
+  isAdPlaying,
+  observeYouTubeTheme,
+} from '@/lib/youtube/player';
 
 interface BridgeResponseDetail {
   requestId?: string;
   playerResponse?: YouTubePlayerResponse | null;
 }
+
+const MARKERS_HOST_ID = 'umactually-markers-host';
+const TOAST_HOST_ID = 'umactually-toast-host';
+
+const MARKERS_CSS = `
+  :host {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 35;
+    font-family: "YouTube Sans", "Roboto", system-ui, sans-serif;
+  }
+  .ua-markers-track {
+    position: relative;
+    width: 100%;
+    height: 100%;
+  }
+  .ua-marker-anchor {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: auto;
+  }
+  .ua-marker-tick {
+    width: 6px;
+    height: 12px;
+    border: 1px solid rgba(0, 0, 0, 0.55);
+    border-radius: 2px;
+    padding: 0;
+    cursor: pointer;
+    display: block;
+    transition: transform 120ms ease;
+  }
+  .ua-marker-subtle {
+    opacity: 0.72;
+  }
+  .ua-marker-tick:hover,
+  .ua-marker-tick:focus-visible {
+    transform: scale(1.35);
+    outline: 2px solid #fff;
+    outline-offset: 1px;
+  }
+  .ua-marker-tooltip {
+    position: absolute;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 220px;
+    background: rgba(15, 15, 15, 0.96);
+    color: #f4f4f5;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 12px;
+    line-height: 1.35;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    pointer-events: none;
+    z-index: 40;
+  }
+  .ua-tooltip-badge {
+    display: inline-block;
+    color: #09090b;
+    font-weight: 700;
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    margin-right: 6px;
+  }
+  .ua-tooltip-time {
+    color: #a1a1aa;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ua-tooltip-claim {
+    margin-top: 4px;
+    color: #f4f4f5;
+  }
+`;
+
+const TOAST_CSS = `
+  :host {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    z-index: 60;
+    pointer-events: none;
+    font-family: "YouTube Sans", "Roboto", system-ui, sans-serif;
+  }
+  .ua-toast {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    max-width: 290px;
+    background: rgba(15, 15, 15, 0.92);
+    color: #f4f4f5;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 10px;
+    padding: 8px 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    pointer-events: auto;
+  }
+  .ua-toast-body {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    background: transparent;
+    border: none;
+    padding: 0;
+    margin: 0;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    flex: 1;
+    min-width: 0;
+  }
+  .ua-toast-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 999px;
+    margin-top: 4px;
+    flex-shrink: 0;
+  }
+  .ua-toast-content {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .ua-toast-header {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #e4e4e7;
+  }
+  .ua-toast-text {
+    font-size: 12px;
+    line-height: 1.3;
+    color: #f4f4f5;
+    overflow-wrap: anywhere;
+  }
+  .ua-toast-close {
+    background: transparent;
+    border: none;
+    color: #a1a1aa;
+    font-size: 16px;
+    line-height: 1;
+    padding: 0 2px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .ua-toast-close:hover {
+    color: #fff;
+  }
+`;
 
 function requestMainWorldPlayerResponse(
   videoId: string,
@@ -55,10 +222,125 @@ function cleanDocumentTitle(): string {
   return document.title.replace(/\s*-\s*YouTube$/i, '').trim();
 }
 
+interface ShadowMount {
+  host: HTMLDivElement;
+  root: Root;
+}
+
+function mountShadowRoot(
+  parent: Element,
+  hostId: string,
+  cssText: string,
+): ShadowMount {
+  const existing = parent.querySelector(`#${hostId}`);
+  if (existing) existing.remove();
+
+  const host = document.createElement('div');
+  host.id = hostId;
+  const shadow = host.attachShadow({ mode: 'open' });
+
+  const style = document.createElement('style');
+  style.textContent = cssText;
+  shadow.appendChild(style);
+
+  const appRoot = document.createElement('div');
+  shadow.appendChild(appRoot);
+  parent.appendChild(host);
+
+  return { host, root: createRoot(appRoot) };
+}
+
 export default defineContentScript({
   matches: ['https://www.youtube.com/*'],
   main(ctx) {
     let loadSeq = 0;
+    let currentDurationSec = 0;
+    let currentVerdicts: FactCheckVerdict[] = [];
+    let toastVerdict: FactCheckVerdict | null = null;
+    const shownToastIds = new Set<string>();
+
+    let markersMount: ShadowMount | null = null;
+    let toastMount: ShadowMount | null = null;
+
+    const unmountOverlays = (): void => {
+      if (markersMount) {
+        markersMount.root.unmount();
+        markersMount.host.remove();
+        markersMount = null;
+      }
+      if (toastMount) {
+        toastMount.root.unmount();
+        toastMount.host.remove();
+        toastMount = null;
+      }
+    };
+
+    const ensureOverlayMounts = (): void => {
+      const progressBar = document.querySelector('.ytp-progress-bar');
+      if (progressBar && (!markersMount || !progressBar.contains(markersMount.host))) {
+        if (markersMount) {
+          markersMount.root.unmount();
+          markersMount.host.remove();
+        }
+        markersMount = mountShadowRoot(progressBar, MARKERS_HOST_ID, MARKERS_CSS);
+      }
+
+      const playerEl = document.querySelector('.html5-video-player');
+      if (playerEl && (!toastMount || !playerEl.contains(toastMount.host))) {
+        if (toastMount) {
+          toastMount.root.unmount();
+          toastMount.host.remove();
+        }
+        toastMount = mountShadowRoot(playerEl, TOAST_HOST_ID, TOAST_CSS);
+      }
+    };
+
+    const handleSelectClaim = (verdict: FactCheckVerdict): void => {
+      controller.seekTo(verdict.startSec);
+      toastVerdict = null;
+      renderOverlays();
+      void sendRuntimeMessage({ type: 'OPEN_SIDEPANEL', claimId: verdict.id }).catch(() => {});
+    };
+
+    const renderOverlays = (): void => {
+      if (currentVerdicts.length === 0 && !toastVerdict) {
+        if (markersMount) {
+          markersMount.root.render(null);
+        }
+        if (toastMount) {
+          toastMount.root.render(null);
+        }
+        return;
+      }
+
+      ensureOverlayMounts();
+
+      const duration = currentDurationSec > 0 ? currentDurationSec : controller.getDurationSec();
+
+      if (markersMount) {
+        markersMount.root.render(
+          createElement(TimelineMarkers, {
+            verdicts: currentVerdicts,
+            durationSec: duration,
+            onSelect: handleSelectClaim,
+          }),
+        );
+      }
+
+      if (toastMount) {
+        toastMount.root.render(
+          createElement(PlayerToast, {
+            verdict: isAdPlaying() ? null : toastVerdict,
+            autoHideMs: 6000,
+            onDismiss: () => {
+              toastVerdict = null;
+              renderOverlays();
+            },
+            onViewDetails: handleSelectClaim,
+          }),
+        );
+      }
+    };
 
     const stopTheme = observeYouTubeTheme((theme) => {
       void sendRuntimeMessage({ type: 'THEME_CHANGED', theme }).catch(() => {});
@@ -67,6 +349,11 @@ export default defineContentScript({
     const controller = createYouTubePlayerController({
       onVideoChange(videoId) {
         const seq = ++loadSeq;
+        currentVerdicts = [];
+        currentDurationSec = 0;
+        toastVerdict = null;
+        shownToastIds.clear();
+        renderOverlays();
 
         void (async () => {
           let playerResponse = await requestMainWorldPlayerResponse(videoId);
@@ -83,6 +370,7 @@ export default defineContentScript({
             Number.isFinite(parsedLength) && parsedLength > 0
               ? parsedLength
               : controller.getDurationSec();
+          currentDurationSec = durationSec;
 
           const track = selectEnglishCaptionTrack(playerResponse);
           if (!track) {
@@ -124,6 +412,11 @@ export default defineContentScript({
 
       onLeaveWatchPage() {
         loadSeq += 1;
+        currentVerdicts = [];
+        currentDurationSec = 0;
+        toastVerdict = null;
+        shownToastIds.clear();
+        unmountOverlays();
         void sendRuntimeMessage({ type: 'VIDEO_CLEARED' }).catch(() => {});
       },
 
@@ -134,13 +427,41 @@ export default defineContentScript({
           currentTimeSec: update.currentTimeSec,
           isSeek: update.isSeek,
         }).catch(() => {});
+
+        if (update.isSeek) {
+          toastVerdict = null;
+          shownToastIds.clear();
+          renderOverlays();
+          return;
+        }
+
+        if (isAdPlaying()) return;
+        const active = findActiveVerdictAtTime(currentVerdicts, update.currentTimeSec);
+        if (active && !shownToastIds.has(active.id)) {
+          shownToastIds.add(active.id);
+          toastVerdict = active;
+          renderOverlays();
+        }
       },
     });
 
     const onTabMessage = (message: unknown): boolean => {
       if (!isTabMessage(message)) return false;
-      if (message.type === 'SEEK_COMMAND' && message.videoId === controller.getCurrentVideoId()) {
+      const activeVideoId = controller.getCurrentVideoId();
+      if (message.type === 'SEEK_COMMAND' && message.videoId === activeVideoId) {
         controller.seekTo(message.timeSec);
+      } else if (message.type === 'VERDICTS_UPDATE' && message.videoId === activeVideoId) {
+        currentVerdicts = message.verdicts;
+        renderOverlays();
+      } else if (message.type === 'STATUS_UPDATE' && message.videoId === activeVideoId) {
+        if (
+          message.status.state === 'READY' &&
+          message.status.totalDurationSec > 0 &&
+          currentDurationSec <= 0
+        ) {
+          currentDurationSec = message.status.totalDurationSec;
+          renderOverlays();
+        }
       }
       return false;
     };
@@ -152,6 +473,7 @@ export default defineContentScript({
       loadSeq += 1;
       stopTheme();
       controller.destroy();
+      unmountOverlays();
       browser.runtime.onMessage.removeListener(onTabMessage);
     });
   },

@@ -321,6 +321,32 @@ export function setupBackground(options: BackgroundOptions = {}): void {
       return true;
     }
 
+    if (message.type === 'OPEN_SIDEPANEL') {
+      const tabId = sender.tab?.id;
+      if (tabId !== undefined) {
+        const videoId = tabStates.get(tabId)?.videoId;
+        if (message.claimId && videoId) {
+          void browser.runtime
+            .sendMessage({
+              type: 'HIGHLIGHT_CLAIM',
+              videoId,
+              claimId: message.claimId,
+            })
+            .catch(() => {});
+        }
+        try {
+          const sidePanelApi = browser.sidePanel as unknown as {
+            open?: (opts: { tabId: number }) => Promise<void>;
+          };
+          void sidePanelApi?.open?.({ tabId })?.catch?.(() => {});
+        } catch {
+          // Opening the Side Panel requires a browser user gesture in some contexts.
+        }
+      }
+      sendResponse({ ok: true });
+      return true;
+    }
+
     if (message.type === 'RETRY_VIDEO') {
       for (const [tabId, current] of tabStates.entries()) {
         if (current.videoId === message.videoId && tabCaptions.has(tabId)) {
