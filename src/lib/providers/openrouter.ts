@@ -4,8 +4,11 @@ import { ProviderError, type LlmJsonRequest, type LlmJsonResponse } from './type
 export const OPENROUTER_PRESET_MODELS = [
   'openrouter/free',
   'nvidia/nemotron-3.5-super-vl:free',
-  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'meta-llama/llama-3.3-70b-instruct:free',
 ] as const;
+
+const OPENROUTER_REFERER = 'https://github.com/ADasari05/UmActually';
+const OPENROUTER_MAX_TOKENS = 2048;
 
 export interface OpenRouterQuota {
   used: number;
@@ -159,91 +162,195 @@ export async function fetchOpenRouterKeyQuota(
   }
 }
 
+function extractChoiceText(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      if (typeof part === 'string') return part;
+      if (
+        typeof part === 'object' &&
+        part !== null &&
+        typeof (part as { text?: unknown }).text === 'string'
+      ) {
+        return (part as { text: string }).text;
+      }
+      return '';
+    })
+    .join('')
+    .trim();
+}
+
+function mapHttpError(status: number, suffix: string): ProviderError {
+  if (status === 429) {
+    return new ProviderError(
+      'openrouter',
+      'RATE_LIMITED',
+      suffix || 'OpenRouter free-tier rate limit reached.',
+      429,
+    );
+  }
+  if (status === 402) {
+    return new ProviderError(
+      'openrouter',
+      'INSUFFICIENT_FUNDS',
+      suffix || 'OpenRouter account has insufficient credits.',
+      402,
+    );
+  }
+  if (status === 401 || status === 403) {
+    return new ProviderError(
+      'openrouter',
+      'AUTH_ERROR',
+      suffix || 'OpenRouter API key was rejected.',
+      status,
+    );
+  }
+  return new ProviderError(
+    'openrouter',
+    'UNAVAILABLE',
+    `OpenRouter error (${status})${suffix ? `: ${suffix}` : ''}`,
+    status,
+  );
+}
+
+interface OpenRouterCompletionPayload {
+  model?: unknown;
+  error?: { code?: unknown; message?: unknown };
+  usage?: {
+    completion_tokens_details?: { reasoning_tokens?: unknown };
+  };
+  choices?: Array<{
+    finish_reason?: unknown;
+    message?: {
+      content?: unknown;
+      reasoning?: unknown;
+    };
+  }>;
+}
+
 export async function callOpenRouterChat(
   apiKey: string,
   request: LlmJsonRequest,
   fetchImpl: typeof fetch = fetch,
 ): Promise<LlmJsonResponse> {
   const model = request.model?.trim() || DEFAULT_MODELS.openrouter;
-  let response: Response;
+  const maxAttempts = model === 'openrouter/free' ? 2 : 1;
+  let includeReasoningCap = true;
+  let lastError: ProviderError | null = null;
 
-  try {
-    response = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      signal: request.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey.trim()}`,
-        'X-Title': 'UmActually',
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: request.systemPrompt },
-          { role: 'user', content: request.userPrompt },
-        ],
-      }),
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') throw err;
-    throw new ProviderError(
-      'openrouter',
-      'NETWORK_ERROR',
-      err instanceof Error ? err.message : 'Network error calling OpenRouter.',
-    );
-  }
+  for (let attempt = 1; attempt <= maxAttempts + 1; attempt += 1) {
+    const bodyPayload: Record<string, unknown> = {
+      model,
+      temperature: 0.1,
+      max_tokens: OPENROUTER_MAX_TOKENS,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: request.systemPrompt },
+        { role: 'user', content: request.userPrompt },
+      ],
+    };
+    if (includeReasoningCap) {
+      // Prevent small reasoning models from spending the entire output cap thinking.
+      bodyPayload.reasoning = { effort: 'low' };
+    }
 
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const suffix = errorText.slice(0, 180).trim();
-    if (response.status === 429) {
+    let response: Response;
+    try {
+      response = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        signal: request.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey.trim()}`,
+          'HTTP-Referer': OPENROUTER_REFERER,
+          'X-Title': 'UmActually',
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
       throw new ProviderError(
         'openrouter',
-        'RATE_LIMITED',
-        suffix || 'OpenRouter free-tier rate limit reached.',
-        429,
+        'NETWORK_ERROR',
+        err instanceof Error ? err.message : 'Network error calling OpenRouter.',
       );
     }
-    if (response.status === 402) {
-      throw new ProviderError(
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '');
+      const suffix = errorText.slice(0, 180).trim();
+
+      if (response.status === 400 && includeReasoningCap && /reasoning/i.test(suffix)) {
+        includeReasoningCap = false;
+        continue;
+      }
+
+      const mapped = mapHttpError(response.status, suffix);
+      if (attempt < maxAttempts && response.status >= 500) {
+        lastError = mapped;
+        continue;
+      }
+      throw mapped;
+    }
+
+    const data = (await response.json()) as OpenRouterCompletionPayload;
+    const routedModel =
+      typeof data.model === 'string' && data.model.trim() ? data.model.trim() : model;
+
+    // OpenRouter can return an embedded error object inside HTTP 200 responses.
+    if (data.error) {
+      const codeNum = typeof data.error.code === 'number' ? data.error.code : 502;
+      const errMsg =
+        typeof data.error.message === 'string'
+          ? data.error.message
+          : 'OpenRouter upstream error.';
+      const mapped = mapHttpError(codeNum, errMsg);
+      if (attempt < maxAttempts && mapped.code === 'UNAVAILABLE') {
+        lastError = mapped;
+        continue;
+      }
+      throw mapped;
+    }
+
+    const choice = data.choices?.[0];
+    const text = extractChoiceText(choice?.message?.content);
+    const finishReason =
+      typeof choice?.finish_reason === 'string' ? choice.finish_reason : 'unknown';
+    const reasoningTokens =
+      typeof data.usage?.completion_tokens_details?.reasoning_tokens === 'number'
+        ? data.usage.completion_tokens_details.reasoning_tokens
+        : undefined;
+
+    if (!text) {
+      const details = [
+        `model=${routedModel}`,
+        `finish_reason=${finishReason}`,
+        reasoningTokens !== undefined ? `reasoning_tokens=${reasoningTokens}` : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      lastError = new ProviderError(
         'openrouter',
-        'INSUFFICIENT_FUNDS',
-        suffix || 'OpenRouter account has insufficient credits.',
-        402,
+        'UNAVAILABLE',
+        `OpenRouter returned an empty response (${details}).`,
       );
+      if (attempt < maxAttempts) {
+        continue;
+      }
+      throw lastError;
     }
-    if (response.status === 401 || response.status === 403) {
-      throw new ProviderError(
-        'openrouter',
-        'AUTH_ERROR',
-        suffix || 'OpenRouter API key was rejected.',
-        response.status,
-      );
-    }
-    throw new ProviderError(
-      'openrouter',
-      'UNAVAILABLE',
-      `OpenRouter error (${response.status})${suffix ? `: ${suffix}` : ''}`,
-      response.status,
-    );
+
+    return {
+      text,
+      providerUsed: 'openrouter',
+      modelUsed: routedModel,
+    };
   }
 
-  const data = (await response.json()) as {
-    model?: unknown;
-    choices?: Array<{ message?: { content?: unknown } }>;
-  };
-
-  const content = data.choices?.[0]?.message?.content;
-  const text = typeof content === 'string' ? content : '';
-  if (!text.trim()) {
-    throw new ProviderError('openrouter', 'UNAVAILABLE', 'OpenRouter returned an empty response.');
-  }
-
-  return {
-    text,
-    providerUsed: 'openrouter',
-    modelUsed: typeof data.model === 'string' && data.model.trim() ? data.model.trim() : model,
-  };
+  throw (
+    lastError ??
+    new ProviderError('openrouter', 'UNAVAILABLE', 'OpenRouter returned an empty response.')
+  );
 }

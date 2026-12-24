@@ -119,6 +119,98 @@ describe('OpenRouter PKCE and chat client', () => {
     ).rejects.toMatchObject({ code: 'AUTH_ERROR', status: 401 });
   });
 
+  it('caps reasoning effort, retries empty length-truncated free responses, and handles HTTP 200 errors', async () => {
+    const retryFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            model: 'liquid/lfm-3-1.7b-20261106:free',
+            choices: [{ finish_reason: 'length', message: { content: '' } }],
+            usage: { completion_tokens_details: { reasoning_tokens: 8192 } },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            model: 'nvidia/nemotron-3.5-super-vl:free',
+            choices: [{ finish_reason: 'stop', message: { content: [{ type: 'text', text: '{"claims":[]}' }] } }],
+          }),
+        ),
+      );
+
+    const recovered = await callOpenRouterChat(
+      'sk-or-test',
+      { systemPrompt: 'sys', userPrompt: 'usr', model: 'openrouter/free' },
+      retryFetch,
+    );
+    expect(retryFetch).toHaveBeenCalledTimes(2);
+    expect(recovered.text).toBe('{"claims":[]}');
+    expect(recovered.modelUsed).toBe('nvidia/nemotron-3.5-super-vl:free');
+
+    const sentBody = JSON.parse(String(retryFetch.mock.calls[0]?.[1]?.body)) as {
+      max_tokens: number;
+      reasoning: { effort: string };
+    };
+    expect(sentBody.max_tokens).toBe(2048);
+    expect(sentBody.reasoning).toEqual({ effort: 'low' });
+    expect(
+      (retryFetch.mock.calls[0]?.[1]?.headers as Record<string, string>)['HTTP-Referer'],
+    ).toBe('https://github.com/ADasari05/UmActually');
+
+    // When both attempts return empty, error exposes routed model and reasoning tokens.
+    const bothEmpty = vi.fn<typeof fetch>().mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            model: 'liquid/lfm-3-1.7b-20261106:free',
+            choices: [{ finish_reason: 'length', message: { content: '' } }],
+            usage: { completion_tokens_details: { reasoning_tokens: 2048 } },
+          }),
+        ),
+    );
+    await expect(
+      callOpenRouterChat('sk-or-test', { systemPrompt: 's', userPrompt: 'u' }, bothEmpty),
+    ).rejects.toThrow(/liquid\/lfm-3-1\.7b.*finish_reason=length.*reasoning_tokens=2048/);
+
+    // HTTP 200 with embedded 429 error maps to RATE_LIMITED.
+    const embedded429 = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ error: { code: 429, message: 'Rate limited' } })),
+    );
+    await expect(
+      callOpenRouterChat('sk-or-test', { systemPrompt: 's', userPrompt: 'u' }, embedded429),
+    ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+
+    // HTTP 400 rejecting reasoning retries once without reasoning field.
+    const noReasoningFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('Unsupported parameter: reasoning', { status: 400 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            model: 'meta-llama/llama-3.3-70b-instruct:free',
+            choices: [{ finish_reason: 'stop', message: { content: '{"claims":[]}' } }],
+          }),
+        ),
+      );
+    const noReasonRes = await callOpenRouterChat(
+      'sk-or-test',
+      {
+        systemPrompt: 's',
+        userPrompt: 'u',
+        model: 'meta-llama/llama-3.3-70b-instruct:free',
+      },
+      noReasoningFetch,
+    );
+    expect(noReasonRes.text).toBe('{"claims":[]}');
+    const secondBody = JSON.parse(String(noReasoningFetch.mock.calls[1]?.[1]?.body)) as Record<
+      string,
+      unknown
+    >;
+    expect('reasoning' in secondBody).toBe(false);
+  });
+
   it('parses remaining daily quota safely from /api/v1/key', async () => {
     const okFetch = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(
