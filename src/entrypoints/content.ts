@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import PlayerToast from '@/components/PlayerToast';
 import TimelineMarkers from '@/components/TimelineMarkers';
+import { createLogger } from '@/lib/debug/logger';
 import { isTabMessage, sendRuntimeMessage } from '@/lib/messaging';
 import type { FactCheckVerdict } from '@/lib/types';
 import {
@@ -254,6 +255,7 @@ function mountShadowRoot(
 export default defineContentScript({
   matches: ['https://www.youtube.com/*'],
   main(ctx) {
+    const log = createLogger('content', { viaRuntime: true });
     let loadSeq = 0;
     let currentDurationSec = 0;
     let currentVerdicts: FactCheckVerdict[] = [];
@@ -297,6 +299,11 @@ export default defineContentScript({
     };
 
     const handleSelectClaim = (verdict: FactCheckVerdict): void => {
+      log.info('marker_selected', 'User selected claim marker/toast', {
+        claimId: verdict.id,
+        startSec: verdict.startSec,
+        verdict: verdict.verdict,
+      });
       controller.seekTo(verdict.startSec);
       toastVerdict = null;
       renderOverlays();
@@ -350,6 +357,7 @@ export default defineContentScript({
     const controller = createYouTubePlayerController({
       onVideoChange(videoId) {
         const seq = ++loadSeq;
+        log.info('video_detected', `Detected YouTube watch video ${videoId}`, { videoId });
         currentVerdicts = [];
         currentDurationSec = 0;
         toastVerdict = null;
@@ -357,13 +365,21 @@ export default defineContentScript({
         renderOverlays();
 
         void (async () => {
+          let source: 'bridge' | 'watch_html' | 'none' = 'bridge';
           let playerResponse = await requestMainWorldPlayerResponse(videoId);
           if (seq !== loadSeq) return;
 
           if (!playerResponse) {
+            source = 'watch_html';
             playerResponse = await fetchWatchPagePlayerResponse(videoId).catch(() => null);
             if (seq !== loadSeq) return;
           }
+          if (!playerResponse) source = 'none';
+
+          log.info('player_response_loaded', `Player response resolved via ${source}`, {
+            videoId,
+            source,
+          });
 
           const title = playerResponse?.videoDetails?.title?.trim() || cleanDocumentTitle();
           const parsedLength = Number(playerResponse?.videoDetails?.lengthSeconds);
@@ -375,6 +391,7 @@ export default defineContentScript({
 
           const track = selectEnglishCaptionTrack(playerResponse);
           if (!track) {
+            log.warn('captions_missing', `No English caption track for ${videoId}`, { videoId });
             await sendRuntimeMessage({
               type: 'VIDEO_CHANGED',
               videoId,
@@ -386,12 +403,35 @@ export default defineContentScript({
           }
 
           try {
-            let segments = await fetchCaptionSegments(track).catch(() => []);
+            let captionSource: 'timedtext' | 'transcript_panel' = 'timedtext';
+            let segments = await fetchCaptionSegments(track).catch((err) => {
+              log.warn('timedtext_fetch_failed', 'Direct timedtext fetch failed', {
+                videoId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              return [];
+            });
             if (seq !== loadSeq) return;
 
             if (segments.length === 0) {
+              captionSource = 'transcript_panel';
               segments = await loadTranscriptSegmentsFromPanel(document);
               if (seq !== loadSeq) return;
+            }
+
+            if (segments.length > 0) {
+              log.info('captions_loaded', `Extracted ${segments.length} caption segments`, {
+                videoId,
+                lang: track.languageCode,
+                kind: track.kind ?? 'manual',
+                segmentCount: segments.length,
+                source: captionSource,
+              });
+            } else {
+              log.warn('captions_empty', `Caption extraction returned 0 segments for ${videoId}`, {
+                videoId,
+                lang: track.languageCode,
+              });
             }
 
             await sendRuntimeMessage({
@@ -404,7 +444,10 @@ export default defineContentScript({
             }).catch(() => {});
           } catch (err) {
             if (seq !== loadSeq) return;
-            console.warn('UmActually failed to fetch captions:', err);
+            log.error('captions_error', 'Unexpected caption extraction error', {
+              videoId,
+              error: err instanceof Error ? err.message : String(err),
+            });
             await sendRuntimeMessage({
               type: 'VIDEO_CHANGED',
               videoId,
@@ -418,6 +461,7 @@ export default defineContentScript({
 
       onLeaveWatchPage() {
         loadSeq += 1;
+        log.info('video_cleared', 'Left YouTube watch page');
         currentVerdicts = [];
         currentDurationSec = 0;
         toastVerdict = null;
@@ -435,6 +479,10 @@ export default defineContentScript({
         }).catch(() => {});
 
         if (update.isSeek) {
+          log.debug('seek_detected', `User seeked to ${Math.round(update.currentTimeSec)}s`, {
+            videoId: update.videoId,
+            currentTimeSec: Math.round(update.currentTimeSec),
+          });
           toastVerdict = null;
           shownToastIds.clear();
           renderOverlays();
@@ -446,6 +494,10 @@ export default defineContentScript({
         if (active && !shownToastIds.has(active.id)) {
           shownToastIds.add(active.id);
           toastVerdict = active;
+          log.info('toast_shown', `Showing toast for ${active.id}`, {
+            claimId: active.id,
+            verdict: active.verdict,
+          });
           renderOverlays();
         }
       },
@@ -457,6 +509,10 @@ export default defineContentScript({
       if (message.type === 'SEEK_COMMAND' && message.videoId === activeVideoId) {
         controller.seekTo(message.timeSec);
       } else if (message.type === 'VERDICTS_UPDATE' && message.videoId === activeVideoId) {
+        log.info('verdicts_received', `Received ${message.verdicts.length} verdicts`, {
+          videoId: activeVideoId,
+          count: message.verdicts.length,
+        });
         currentVerdicts = message.verdicts;
         renderOverlays();
       } else if (message.type === 'STATUS_UPDATE' && message.videoId === activeVideoId) {

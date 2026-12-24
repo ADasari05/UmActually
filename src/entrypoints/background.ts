@@ -1,4 +1,10 @@
 import type { UseStore } from 'idb-keyval';
+import {
+  appendLogEntry,
+  clearStoredLogs,
+  createLogger,
+  getStoredLogs,
+} from '@/lib/debug/logger';
 import { isRuntimeMessage, sendTabMessage } from '@/lib/messaging';
 import { createVerificationScheduler } from '@/lib/pipeline/scheduler';
 import { connectOpenRouterPkce } from '@/lib/providers/openrouter';
@@ -23,10 +29,14 @@ export interface BackgroundOptions {
 }
 
 export function setupBackground(options: BackgroundOptions = {}): void {
+  const log = createLogger('background');
+
   browser.sidePanel
     ?.setPanelBehavior?.({ openPanelOnActionClick: true })
     .catch((err: unknown) => {
-      console.error('Failed to set side panel behavior:', err);
+      log.error('sidepanel_behavior_error', 'Failed to set side panel behavior', {
+        error: err instanceof Error ? err.message : String(err),
+      });
     });
 
   const tabStates = new Map<number, VideoStateSnapshot>();
@@ -67,6 +77,16 @@ export function setupBackground(options: BackgroundOptions = {}): void {
     saveBlockVerdicts: (videoId, blockIndex, verdicts) =>
       saveVideoBlockVerdicts(videoId, blockIndex, verdicts, Date.now(), options.cacheStore),
     onUpdate(update) {
+      log.info('scheduler_update', `Video ${update.videoId} -> ${update.status.state}`, {
+        videoId: update.videoId,
+        state: update.status.state,
+        verdictCount: update.verdicts.length,
+        ...(update.status.state === 'RATE_LIMITED'
+          ? { provider: update.status.provider, detail: update.status.detail }
+          : update.status.state === 'ERROR'
+            ? { detail: update.status.detail }
+            : {}),
+      });
       for (const [tabId, current] of tabStates.entries()) {
         if (current.videoId !== update.videoId) continue;
         const next: VideoStateSnapshot = {
@@ -167,6 +187,10 @@ export function setupBackground(options: BackgroundOptions = {}): void {
         const hasSegments = message.hasEnglishCaptions && Boolean(message.segments?.length);
 
         if (!hasSegments) {
+          log.info('video_no_captions', `No English captions for ${message.videoId}`, {
+            tabId,
+            videoId: message.videoId,
+          });
           tabCaptions.delete(tabId);
           const next: VideoStateSnapshot = {
             videoId: message.videoId,
@@ -185,10 +209,19 @@ export function setupBackground(options: BackgroundOptions = {}): void {
         }
 
         const segments = message.segments ?? [];
+        log.info('video_changed', `Loaded video ${message.videoId}`, {
+          tabId,
+          videoId: message.videoId,
+          hasEnglishCaptions: true,
+          segmentCount: segments.length,
+        });
         tabCaptions.set(tabId, segments);
         const settings = await getProviderSettings();
 
         if (!hasConnectedProvider(settings)) {
+          log.warn('auth_required', `No provider connected for ${message.videoId}`, {
+            videoId: message.videoId,
+          });
           const next: VideoStateSnapshot = {
             videoId: message.videoId,
             title: message.title,
@@ -226,6 +259,10 @@ export function setupBackground(options: BackgroundOptions = {}): void {
         if (prevVideoId !== message.videoId) cancelIfUnused(prevVideoId);
 
         if (cached && next.verdicts.length > 0) {
+          log.info('cache_hit', `Loaded cached verdicts for ${message.videoId}`, {
+            videoId: message.videoId,
+            verdictCount: cached.verdicts.length,
+          });
           void sendTabMessage(tabId, {
             type: 'VERDICTS_UPDATE',
             videoId: message.videoId,
@@ -278,14 +315,18 @@ export function setupBackground(options: BackgroundOptions = {}): void {
     }
 
     if (message.type === 'CONNECT_OPENROUTER') {
+      log.info('openrouter_pkce_start', 'Starting OpenRouter OAuth PKCE flow');
       void (async () => {
         try {
           await connectOpenRouterPkce();
+          log.info('openrouter_pkce_ok', 'Connected OpenRouter via OAuth PKCE');
           sendResponse({ ok: true });
         } catch (err) {
+          const detail = err instanceof Error ? err.message : 'OpenRouter sign-in failed.';
+          log.error('openrouter_pkce_error', detail);
           sendResponse({
             ok: false,
-            error: err instanceof Error ? err.message : 'OpenRouter sign-in failed.',
+            error: detail,
           });
         }
       })();
@@ -296,6 +337,10 @@ export function setupBackground(options: BackgroundOptions = {}): void {
       void (async () => {
         const settings = await getProviderSettings();
         const connected = hasConnectedProvider(settings);
+        log.info('settings_updated', 'Provider settings updated', {
+          connected,
+          activeProvider: settings.activeProvider,
+        });
         for (const [tabId, current] of tabStates.entries()) {
           if (current.videoId && tabCaptions.has(tabId)) {
             if (!connected && current.status.state !== 'NO_CAPTIONS') {
@@ -323,6 +368,10 @@ export function setupBackground(options: BackgroundOptions = {}): void {
 
     if (message.type === 'OPEN_SIDEPANEL') {
       const tabId = sender.tab?.id;
+      log.info('open_sidepanel', 'Requested Side Panel open', {
+        tabId,
+        claimId: message.claimId,
+      });
       if (tabId !== undefined) {
         const videoId = tabStates.get(tabId)?.videoId;
         if (message.claimId && videoId) {
@@ -348,12 +397,30 @@ export function setupBackground(options: BackgroundOptions = {}): void {
     }
 
     if (message.type === 'RETRY_VIDEO') {
+      log.info('retry_video', `Retrying verification for ${message.videoId}`, {
+        videoId: message.videoId,
+      });
       for (const [tabId, current] of tabStates.entries()) {
         if (current.videoId === message.videoId && tabCaptions.has(tabId)) {
           startTabVerification(tabId);
         }
       }
       sendResponse({ ok: true });
+      return true;
+    }
+
+    if (message.type === 'LOG_EVENT') {
+      void appendLogEntry(message.entry).then(() => sendResponse({ ok: true }));
+      return true;
+    }
+
+    if (message.type === 'GET_LOGS') {
+      void getStoredLogs().then((entries) => sendResponse(entries));
+      return true;
+    }
+
+    if (message.type === 'CLEAR_LOGS') {
+      void clearStoredLogs().then(() => sendResponse({ ok: true }));
       return true;
     }
 

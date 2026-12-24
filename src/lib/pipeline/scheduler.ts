@@ -1,3 +1,4 @@
+import { createLogger } from '@/lib/debug/logger';
 import { isRateLimitOrQuotaError, type LlmJsonRequest, type LlmJsonResponse } from '@/lib/providers/types';
 import type { CachedVideoEntry } from '@/lib/storage/cache';
 import type {
@@ -87,6 +88,7 @@ function computeCheckedUpToSec(job: ActiveJob): number {
 }
 
 export function createVerificationScheduler(deps: SchedulerDeps): VerificationScheduler {
+  const log = createLogger('pipeline');
   const blockDurationSec = deps.blockDurationSec ?? DEFAULT_BLOCK_DURATION_SEC;
   const jobs = new Map<string, ActiveJob>();
   const inFlightBlocks = new Map<string, Promise<void>>();
@@ -109,11 +111,26 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
     }
 
     const task = (async () => {
+      log.info('block_start', `Checking block ${block.blockIndex} for ${job.videoId}`, {
+        videoId: job.videoId,
+        blockIndex: block.blockIndex,
+      });
+
+      const stageAStart = Date.now();
       const stageAPrompt = buildStageAPrompt(block, job.title);
       const stageARes = await deps.callLlm(stageAPrompt);
       if (job.cancelled) return;
 
       const claims = parseStageAResponse(stageARes.text, block);
+      log.info('stage_a_done', `Extracted ${claims.length} claims`, {
+        videoId: job.videoId,
+        blockIndex: block.blockIndex,
+        claimCount: claims.length,
+        provider: stageARes.providerUsed,
+        model: stageARes.modelUsed,
+        durationMs: Date.now() - stageAStart,
+      });
+
       if (claims.length === 0) {
         const updated = await deps.saveBlockVerdicts(job.videoId, block.blockIndex, []);
         for (const v of updated.verdicts) job.verdictsById.set(v.id, v);
@@ -121,9 +138,19 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
         return;
       }
 
+      const evStart = Date.now();
       const evidenceMap = await deps.retrieveEvidence(claims);
       if (job.cancelled) return;
+      let totalSnippets = 0;
+      for (const list of evidenceMap.values()) totalSnippets += list.length;
+      log.info('evidence_done', `Retrieved ${totalSnippets} evidence snippets`, {
+        videoId: job.videoId,
+        blockIndex: block.blockIndex,
+        totalSnippets,
+        durationMs: Date.now() - evStart,
+      });
 
+      const stageBStart = Date.now();
       const stageBPrompt = buildStageBPrompt(claims, evidenceMap, job.title);
       const stageBRes = await deps.callLlm(stageBPrompt);
       if (job.cancelled) return;
@@ -134,6 +161,14 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
         evidenceByClaimId: evidenceMap,
         providerUsed: stageBRes.providerUsed,
         modelUsed: stageBRes.modelUsed,
+      });
+      log.info('stage_b_done', `Produced ${newVerdicts.length} verdicts`, {
+        videoId: job.videoId,
+        blockIndex: block.blockIndex,
+        verdictCount: newVerdicts.length,
+        provider: stageBRes.providerUsed,
+        model: stageBRes.modelUsed,
+        durationMs: Date.now() - stageBStart,
       });
 
       const updated = await deps.saveBlockVerdicts(job.videoId, block.blockIndex, newVerdicts);
@@ -190,6 +225,14 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
           if (job.cancelled) return;
           job.paused = true;
           if (isRateLimitOrQuotaError(err)) {
+            log.warn('block_rate_limited', `Provider ${err.provider} hit quota limit`, {
+              videoId: job.videoId,
+              blockIndex: block.blockIndex,
+              provider: err.provider,
+              code: err.code,
+              status: err.status,
+              detail: err.message,
+            });
             emit(job, {
               state: 'RATE_LIMITED',
               provider: err.provider,
@@ -197,6 +240,11 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
             });
             return;
           }
+          log.error('block_error', `Block ${block.blockIndex} failed`, {
+            videoId: job.videoId,
+            blockIndex: block.blockIndex,
+            error: err instanceof Error ? err.message : String(err),
+          });
           emit(job, {
             state: 'ERROR',
             detail: err instanceof Error ? err.message : 'Verification failed.',
@@ -241,6 +289,12 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
       jobs.set(videoId, job);
 
       const allCached = blocks.every((b) => completedBlocks.has(b.blockIndex));
+      log.info('job_start', `Starting verification job for ${videoId}`, {
+        videoId,
+        blockCount: blocks.length,
+        cachedBlocks: completedBlocks.size,
+        allCached,
+      });
       if (allCached) {
         emit(job, {
           state: 'READY',

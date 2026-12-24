@@ -358,4 +358,27 @@ describe('background router and pipeline integration', () => {
     expect(state.videoId).toBeNull();
     expect(state.status).toEqual({ state: 'IDLE' });
   });
+
+  it('stores, returns, and clears dev logs via LOG_EVENT / GET_LOGS / CLEAR_LOGS', async () => {
+    await sendToBackground({
+      type: 'LOG_EVENT',
+      entry: {
+        level: 'error',
+        source: 'content',
+        event: 'captions_error',
+        message: 'Timedtext failed',
+        data: { apiKey: 'should-redact', status: 500 },
+      },
+    });
+
+    const logs = await sendToBackground<Array<{ event: string; data?: Record<string, unknown> }>>({
+      type: 'GET_LOGS',
+    });
+    expect(logs.some((e) => e.event === 'captions_error')).toBe(true);
+    const match = logs.find((e) => e.event === 'captions_error');
+    expect(match?.data?.apiKey).toBe('[REDACTED]');
+
+    await sendToBackground({ type: 'CLEAR_LOGS' });
+    expect(await sendToBackground<unknown[]>({ type: 'GET_LOGS' })).toEqual([]);
+  });
 });
