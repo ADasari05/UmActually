@@ -13,6 +13,8 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@heyputer/puter.js": "^2.6.5",
+    "fast-xml-parser": "^5.12.2",
     "idb-keyval": "^6.2.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
