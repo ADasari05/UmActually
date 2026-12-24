@@ -1,0 +1,127 @@
+import 'fake-indexeddb/auto';
+import { clear, createStore, type UseStore } from 'idb-keyval';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  loadFactCheckFeedItems,
+  matchFactCheckRssItems,
+} from '@/lib/retrieval/factCheckRss';
+import {
+  MAX_SNIPPETS_PER_CLAIM,
+  dedupeAndBudgetSnippets,
+  retrieveEvidenceForClaim,
+  retrieveEvidenceForClaims,
+} from '@/lib/retrieval/waterfall';
+import type { EvidenceSnippet, ExtractedClaim } from '@/lib/types';
+
+describe('Fact-Check RSS caching and Option A retrieval waterfall', () => {
+  let cacheStore: UseStore;
+
+  beforeEach(async () => {
+    cacheStore = createStore('um-actually-rss-test-db', 'cache');
+    await clear(cacheStore);
+  });
+
+  it('caches direct fact-check RSS feeds in IndexedDB and matches claims by keywords', async () => {
+    const rssXml = `
+      <rss><channel>
+        <item>
+          <title>Fact check: Viral claim about microwave water killing plants</title>
+          <link>https://www.snopes.com/fact-check/microwave-water/</link>
+          <description>Botany tests show boiled and cooled water has no harmful effect.</description>
+        </item>
+        <item>
+          <title>Fact check: Sports championship trophy weight</title>
+          <link>https://www.snopes.com/fact-check/trophy-weight/</link>
+          <description>The trophy weighs 35 pounds.</description>
+        </item>
+      </channel></rss>
+    `;
+
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(rssXml));
+    const feed = { id: 'snopes', publisher: 'Snopes', url: 'https://www.snopes.com/feed/' };
+
+    const first = await loadFactCheckFeedItems(feed, { fetchImpl, cacheStore, now: 1000 });
+    const second = await loadFactCheckFeedItems(feed, { fetchImpl, cacheStore, now: 2000 });
+
+    expect(first).toHaveLength(2);
+    expect(second).toEqual(first);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    const matched = matchFactCheckRssItems('microwave water kills plants', first);
+    expect(matched).toHaveLength(1);
+    expect(matched[0]?.url).toContain('microwave-water');
+  });
+
+  it('deduplicates snippets, prioritizes fact-checks, and caps at 5 snippets <= 280 chars', () => {
+    const longText = 'A'.repeat(400);
+    const items: EvidenceSnippet[] = [
+      { sourceType: 'gdelt', title: 'Story One', publisher: 'A', snippet: longText, url: 'https://a.com/1' },
+      { sourceType: 'google_news', title: 'Story One!', publisher: 'B', snippet: 'dup headline', url: 'https://b.com/1' },
+      { sourceType: 'wikipedia', title: 'Wiki Entry', publisher: 'Wikipedia', snippet: 'fact', url: 'https://wiki.org/1' },
+      { sourceType: 'fact_check_rss', title: 'Debunk', publisher: 'Snopes', snippet: 'false', url: 'https://snopes.com/1' },
+      { sourceType: 'wikidata', title: 'Entity', publisher: 'Wikidata', snippet: 'meta', url: 'https://wikidata.org/1' },
+      { sourceType: 'google_news', title: 'News Two', publisher: 'C', snippet: 'n2', url: 'https://c.com/2' },
+      { sourceType: 'gdelt', title: 'News Three', publisher: 'D', snippet: 'n3', url: 'https://d.com/3' },
+    ];
+
+    const budgeted = dedupeAndBudgetSnippets(items);
+    expect(budgeted).toHaveLength(MAX_SNIPPETS_PER_CLAIM);
+    expect(budgeted[0]?.sourceType).toBe('fact_check_rss');
+    expect(budgeted.every((s) => s.snippet.length <= 280)).toBe(true);
+  });
+
+  it('routes evergreen vs viral rumors and stays resilient when upstream endpoints fail', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('en.wikipedia.org/w/api.php')) {
+        return new Response(
+          JSON.stringify({ query: { search: [{ title: 'Earth', snippet: 'Third planet' }] } }),
+        );
+      }
+      if (url.includes('/page/summary/Earth')) {
+        return new Response(
+          JSON.stringify({
+            title: 'Earth',
+            type: 'standard',
+            extract: 'Earth is the third planet from the Sun.',
+          }),
+        );
+      }
+      if (url.includes('news.google.com')) {
+        throw new Error('News RSS unreachable');
+      }
+      return new Response('{}');
+    });
+
+    const evergreen: ExtractedClaim = {
+      id: 'c1',
+      startSec: 10,
+      endSec: 15,
+      claimText: 'Earth is the third planet from the Sun.',
+      category: 'evergreen',
+      searchQueries: ['Earth planet'],
+    };
+
+    const rumor: ExtractedClaim = {
+      id: 'c2',
+      startSec: 30,
+      endSec: 35,
+      claimText: 'Viral claim about Earth',
+      category: 'viral_rumor',
+      searchQueries: ['Earth viral rumor'],
+    };
+
+    const bundleMap = await retrieveEvidenceForClaims([evergreen, rumor], {
+      fetchImpl,
+      cacheStore,
+      feeds: [],
+    });
+
+    expect(bundleMap.get('c1')?.[0]?.publisher).toBe('Wikipedia');
+    expect(Array.isArray(bundleMap.get('c2'))).toBe(true);
+
+    // Also verifies single-claim helper does not throw on total outage.
+    const downFetch = vi.fn<typeof fetch>().mockRejectedValue(new Error('offline'));
+    expect(await retrieveEvidenceForClaim(rumor, { fetchImpl: downFetch, cacheStore, feeds: [] })).toEqual([]);
+  });
+});
