@@ -1,3 +1,4 @@
+import type { LogEntry, LogEntryInput } from './debug/logger';
 import type {
   CaptionSegment,
   FactCheckVerdict,
@@ -53,6 +54,16 @@ export type RuntimeMessage =
       type: 'CONNECT_OPENROUTER';
     }
   | {
+      type: 'LOG_EVENT';
+      entry: LogEntryInput;
+    }
+  | {
+      type: 'GET_LOGS';
+    }
+  | {
+      type: 'CLEAR_LOGS';
+    }
+  | {
       type: 'STATE_BROADCAST';
       tabId: number;
       snapshot: VideoStateSnapshot;
@@ -106,6 +117,9 @@ export interface MessageResponseMap {
   SETTINGS_UPDATED: { ok: boolean };
   RETRY_VIDEO: { ok: boolean };
   CONNECT_OPENROUTER: { ok: boolean; error?: string };
+  LOG_EVENT: { ok: boolean };
+  GET_LOGS: LogEntry[];
+  CLEAR_LOGS: { ok: boolean };
   STATE_BROADCAST: { ok: boolean };
   HIGHLIGHT_CLAIM: { ok: boolean };
   PUTER_CHAT_REQUEST: PuterChatResult;
@@ -122,6 +136,9 @@ const RUNTIME_MESSAGE_TYPES: ReadonlySet<string> = new Set<RuntimeMessage['type'
   'SETTINGS_UPDATED',
   'RETRY_VIDEO',
   'CONNECT_OPENROUTER',
+  'LOG_EVENT',
+  'GET_LOGS',
+  'CLEAR_LOGS',
   'STATE_BROADCAST',
   'HIGHLIGHT_CLAIM',
   'PUTER_CHAT_REQUEST',
