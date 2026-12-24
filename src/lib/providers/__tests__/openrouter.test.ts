@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import {
+  OPENROUTER_FREE_FALLBACK_MODELS,
   buildOpenRouterAuthUrl,
   callOpenRouterChat,
   connectOpenRouterPkce,
@@ -119,15 +120,15 @@ describe('OpenRouter PKCE and chat client', () => {
     ).rejects.toMatchObject({ code: 'AUTH_ERROR', status: 401 });
   });
 
-  it('caps reasoning effort, retries empty length-truncated free responses, and handles HTTP 200 errors', async () => {
+  it('disables reasoning, sends 3-model free fallback array, retries without response_format, and handles HTTP 200 errors', async () => {
     const retryFetch = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            model: 'liquid/lfm-3-1.7b-20261106:free',
+            model: 'nvidia/nemotron-3.5-lightning:free',
             choices: [{ finish_reason: 'length', message: { content: '' } }],
-            usage: { completion_tokens_details: { reasoning_tokens: 8192 } },
+            usage: { completion_tokens_details: { reasoning_tokens: 4096 } },
           }),
         ),
       )
@@ -149,30 +150,45 @@ describe('OpenRouter PKCE and chat client', () => {
     expect(recovered.text).toBe('{"claims":[]}');
     expect(recovered.modelUsed).toBe('nvidia/nemotron-3.5-super-vl:free');
 
-    const sentBody = JSON.parse(String(retryFetch.mock.calls[0]?.[1]?.body)) as {
+    const firstBody = JSON.parse(String(retryFetch.mock.calls[0]?.[1]?.body)) as {
+      model: string;
+      models?: string[];
       max_tokens: number;
-      reasoning: { effort: string };
+      reasoning: { enabled: boolean };
+      response_format?: unknown;
     };
-    expect(sentBody.max_tokens).toBe(2048);
-    expect(sentBody.reasoning).toEqual({ effort: 'low' });
+    expect(firstBody.model).toBe(OPENROUTER_FREE_FALLBACK_MODELS[0]);
+    expect(firstBody.models).toEqual([...OPENROUTER_FREE_FALLBACK_MODELS]);
+    expect(firstBody.models?.length).toBeLessThanOrEqual(3);
+    expect(firstBody.max_tokens).toBe(4096);
+    expect(firstBody.reasoning).toEqual({ enabled: false });
+    expect(firstBody.response_format).toEqual({ type: 'json_object' });
     expect(
       (retryFetch.mock.calls[0]?.[1]?.headers as Record<string, string>)['HTTP-Referer'],
     ).toBe('https://github.com/ADasari05/UmActually');
+
+    const secondAttemptBody = JSON.parse(String(retryFetch.mock.calls[1]?.[1]?.body)) as Record<
+      string,
+      unknown
+    >;
+    expect(secondAttemptBody.model).toBe('openrouter/free');
+    expect('models' in secondAttemptBody).toBe(false);
+    expect('response_format' in secondAttemptBody).toBe(false);
 
     // When both attempts return empty, error exposes routed model and reasoning tokens.
     const bothEmpty = vi.fn<typeof fetch>().mockImplementation(
       async () =>
         new Response(
           JSON.stringify({
-            model: 'liquid/lfm-3-1.7b-20261106:free',
+            model: 'nvidia/nemotron-3.5-lightning:free',
             choices: [{ finish_reason: 'length', message: { content: '' } }],
-            usage: { completion_tokens_details: { reasoning_tokens: 2048 } },
+            usage: { completion_tokens_details: { reasoning_tokens: 4096 } },
           }),
         ),
     );
     await expect(
       callOpenRouterChat('sk-or-test', { systemPrompt: 's', userPrompt: 'u' }, bothEmpty),
-    ).rejects.toThrow(/liquid\/lfm-3-1\.7b.*finish_reason=length.*reasoning_tokens=2048/);
+    ).rejects.toThrow(/nvidia\/nemotron-3\.5-lightning.*finish_reason=length.*reasoning_tokens=4096/);
 
     // HTTP 200 with embedded 429 error maps to RATE_LIMITED.
     const embedded429 = vi.fn<typeof fetch>().mockResolvedValue(
@@ -182,10 +198,13 @@ describe('OpenRouter PKCE and chat client', () => {
       callOpenRouterChat('sk-or-test', { systemPrompt: 's', userPrompt: 'u' }, embedded429),
     ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
 
-    // HTTP 400 rejecting reasoning retries once without reasoning field.
-    const noReasoningFetch = vi
+    // HTTP 400 rejecting reasoning and response_format retries cleanly without them.
+    const noCompatFetch = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response('Unsupported parameter: reasoning', { status: 400 }))
+      .mockResolvedValueOnce(
+        new Response('Unsupported parameter: response_format json_object', { status: 400 }),
+      )
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
@@ -194,21 +213,22 @@ describe('OpenRouter PKCE and chat client', () => {
           }),
         ),
       );
-    const noReasonRes = await callOpenRouterChat(
+    const noCompatRes = await callOpenRouterChat(
       'sk-or-test',
       {
         systemPrompt: 's',
         userPrompt: 'u',
         model: 'meta-llama/llama-3.3-70b-instruct:free',
       },
-      noReasoningFetch,
+      noCompatFetch,
     );
-    expect(noReasonRes.text).toBe('{"claims":[]}');
-    const secondBody = JSON.parse(String(noReasoningFetch.mock.calls[1]?.[1]?.body)) as Record<
+    expect(noCompatRes.text).toBe('{"claims":[]}');
+    const finalBody = JSON.parse(String(noCompatFetch.mock.calls[2]?.[1]?.body)) as Record<
       string,
       unknown
     >;
-    expect('reasoning' in secondBody).toBe(false);
+    expect('reasoning' in finalBody).toBe(false);
+    expect('response_format' in finalBody).toBe(false);
   });
 
   it('parses remaining daily quota safely from /api/v1/key', async () => {
