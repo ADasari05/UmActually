@@ -17,6 +17,7 @@ describe('messaging', () => {
     expect(isRuntimeMessage({ type: 'GET_VIDEO_STATE' })).toBe(true);
     expect(isRuntimeMessage({ type: 'THEME_CHANGED', theme: 'light' })).toBe(true);
     expect(isRuntimeMessage({ type: 'SETTINGS_UPDATED' })).toBe(true);
+    expect(isRuntimeMessage({ type: 'START_VERIFICATION', tabId: 1 })).toBe(true);
     expect(isRuntimeMessage({ type: 'VIDEO_CLEARED' })).toBe(true);
     expect(
       isRuntimeMessage({

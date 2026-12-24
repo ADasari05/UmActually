@@ -150,7 +150,7 @@ describe('background router and pipeline integration', () => {
     expect(emptyState.status).toEqual({ state: 'NO_CAPTIONS', message: NO_CAPTIONS_MESSAGE });
   });
 
-  it('gates fact-checking behind AUTH_REQUIRED, then automatically starts after SETTINGS_UPDATED', async () => {
+  it('gates uncached videos behind AUTH_REQUIRED and IDLE until START_VERIFICATION is clicked', async () => {
     await sendToBackground(
       {
         type: 'VIDEO_CHANGED',
@@ -170,12 +170,27 @@ describe('background router and pipeline integration', () => {
     expect(authState.status).toEqual({ state: 'AUTH_REQUIRED' });
     expect(callLlm).not.toHaveBeenCalled();
 
-    // User connects OpenRouter and notifies SETTINGS_UPDATED.
+    // User connects OpenRouter and notifies SETTINGS_UPDATED -> transitions to IDLE (0 LLM calls).
     await saveProviderSettings({
       activeProvider: 'openrouter',
       openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
     });
     await sendToBackground({ type: 'SETTINGS_UPDATED' });
+    await flushMicrotasks();
+
+    const idleState = await sendToBackground<VideoStateSnapshot>({
+      type: 'GET_VIDEO_STATE',
+      tabId: 11,
+    });
+    expect(idleState.status).toEqual({ state: 'IDLE' });
+    expect(callLlm).not.toHaveBeenCalled();
+
+    // User clicks "Check this video" -> verification runs and produces verdicts.
+    const startRes = await sendToBackground<{ ok: boolean }>({
+      type: 'START_VERIFICATION',
+      tabId: 11,
+    });
+    expect(startRes).toEqual({ ok: true });
     await flushMicrotasks();
 
     const readyState = await sendToBackground<VideoStateSnapshot>({
@@ -189,6 +204,108 @@ describe('background router and pipeline integration', () => {
       videoId: 'vid-auth',
       verdicts: readyState.verdicts,
     });
+  });
+
+  it('auto-loads cached verdicts when SETTINGS_UPDATED transitions AUTH_REQUIRED to READY', async () => {
+    await saveVideoBlockVerdicts('vid-cached', 0, [SAMPLE_VERDICT], 2000, cacheStore);
+    await sendToBackground(
+      {
+        type: 'VIDEO_CHANGED',
+        videoId: 'vid-cached',
+        title: 'Cached After Auth',
+        durationSec: 600,
+        hasEnglishCaptions: true,
+        segments: SAMPLE_SEGMENTS,
+      },
+      16,
+    );
+    expect(
+      (await sendToBackground<VideoStateSnapshot>({ type: 'GET_VIDEO_STATE', tabId: 16 })).status,
+    ).toEqual({ state: 'AUTH_REQUIRED' });
+
+    await saveProviderSettings({
+      activeProvider: 'gemini',
+      gemini: { apiKey: 'test-key', model: DEFAULT_MODELS.gemini },
+    });
+    await sendToBackground({ type: 'SETTINGS_UPDATED' });
+    await flushMicrotasks();
+
+    const state = await sendToBackground<VideoStateSnapshot>({
+      type: 'GET_VIDEO_STATE',
+      tabId: 16,
+    });
+    expect(state.status).toEqual({ state: 'READY', checkedUpToSec: 600, totalDurationSec: 600 });
+    expect(state.verdicts).toEqual([SAMPLE_VERDICT]);
+    expect(callLlm).not.toHaveBeenCalled();
+  });
+
+  it('rejects START_VERIFICATION on non-YouTube tabs without calling LLM', async () => {
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
+    vi.spyOn(browser.tabs, 'get').mockResolvedValue({
+      id: 50,
+      url: 'https://example.com/article',
+    } as never);
+
+    const res = await sendToBackground<{ ok: boolean; error?: string }>({
+      type: 'START_VERIFICATION',
+      tabId: 50,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/No YouTube video/i);
+    expect(callLlm).not.toHaveBeenCalled();
+  });
+
+  it('injects content scripts on already-open YouTube watch tab and starts verification after sync', async () => {
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
+    vi.spyOn(browser.tabs, 'get').mockResolvedValue({
+      id: 55,
+      url: 'https://www.youtube.com/watch?v=72WIXp8_4oI',
+    } as never);
+    tabsSendSpy = vi.spyOn(browser.tabs, 'sendMessage').mockRejectedValueOnce(new Error('No receiver'));
+    const executeScript = vi.fn().mockResolvedValue([]);
+    Object.assign(browser, { scripting: { executeScript } });
+
+    const res = await sendToBackground<{ ok: boolean }>({
+      type: 'START_VERIFICATION',
+      tabId: 55,
+    });
+    expect(res).toEqual({ ok: true });
+    expect(executeScript).toHaveBeenNthCalledWith(1, {
+      target: { tabId: 55 },
+      files: ['/content-scripts/yt-bridge.js'],
+      world: 'MAIN',
+    });
+    expect(executeScript).toHaveBeenNthCalledWith(2, {
+      target: { tabId: 55 },
+      files: ['/content-scripts/content.js'],
+    });
+
+    await sendToBackground(
+      {
+        type: 'VIDEO_CHANGED',
+        videoId: '72WIXp8_4oI',
+        title: 'Already Open Video',
+        durationSec: 120,
+        hasEnglishCaptions: true,
+        segments: SAMPLE_SEGMENTS,
+      },
+      55,
+    );
+    await flushMicrotasks();
+
+    const state = await sendToBackground<VideoStateSnapshot>({
+      type: 'GET_VIDEO_STATE',
+      tabId: 55,
+    });
+    expect(state.status.state).toBe('READY');
+    expect(state.verdicts).toHaveLength(1);
+    expect(callLlm).toHaveBeenCalled();
   });
 
   it('loads cached verdicts immediately without calling LLM', async () => {
@@ -238,6 +355,10 @@ describe('background router and pipeline integration', () => {
       },
       13,
     );
+    await flushMicrotasks();
+    expect(callLlm).not.toHaveBeenCalled();
+
+    await sendToBackground({ type: 'START_VERIFICATION', tabId: 13 });
     await flushMicrotasks();
 
     const limitedState = await sendToBackground<VideoStateSnapshot>({
@@ -393,5 +514,63 @@ describe('background router and pipeline integration', () => {
 
     await sendToBackground({ type: 'SETTINGS_UPDATED' });
     expect(tabsSendSpy).toHaveBeenCalledWith(77, { type: 'REQUEST_VIDEO_SYNC' });
+  });
+
+  it('runs MV3 keepalive pings while verification is active and stops after completion', async () => {
+    fakeBrowser.reset();
+    const localStore = createStore('um-actually-keepalive-test-db', 'cache');
+    await clear(localStore);
+    vi.spyOn(browser.runtime, 'sendMessage').mockResolvedValue(undefined);
+    vi.spyOn(browser.tabs, 'sendMessage').mockResolvedValue(undefined);
+
+    const getPlatformInfo = vi.fn().mockResolvedValue({ os: 'mac', arch: 'arm64' });
+    Object.assign(browser.runtime, { getPlatformInfo });
+
+    let releaseLlm!: () => void;
+    const deferredCall = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseLlm = () =>
+            resolve({
+              text: JSON.stringify({ claims: [] }),
+              providerUsed: 'openrouter',
+              modelUsed: 'openrouter/free',
+            });
+        }),
+    );
+
+    setupBackground({
+      cacheStore: localStore,
+      callLlm: deferredCall,
+      retrieveEvidence: async () => new Map(),
+      keepAliveIntervalMs: 15,
+    });
+
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
+    await sendToBackground(
+      {
+        type: 'VIDEO_CHANGED',
+        videoId: 'vid-keepalive',
+        title: 'Long Check',
+        durationSec: 120,
+        hasEnglishCaptions: true,
+        segments: SAMPLE_SEGMENTS,
+      },
+      88,
+    );
+    await sendToBackground({ type: 'START_VERIFICATION', tabId: 88 });
+
+    await new Promise((r) => setTimeout(r, 60));
+    expect(getPlatformInfo.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    releaseLlm();
+    await flushMicrotasks();
+    const callsAfterFinish = getPlatformInfo.mock.calls.length;
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(getPlatformInfo.mock.calls.length).toBe(callsAfterFinish);
   });
 });

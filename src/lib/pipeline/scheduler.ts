@@ -37,6 +37,7 @@ export interface SchedulerDeps {
     verdicts: FactCheckVerdict[],
   ) => Promise<CachedVideoEntry>;
   onUpdate: (update: VerificationJobUpdate) => void;
+  onActiveJobsChange?: (activeCount: number) => void;
   blockDurationSec?: number;
 }
 
@@ -65,6 +66,7 @@ export interface VerificationScheduler {
   prioritizeTime: (videoId: string, currentTimeSec: number) => void;
   cancelVideo: (videoId: string) => void;
   isRunning: (videoId: string) => boolean;
+  hasActiveJobs: () => boolean;
 }
 
 function sortVerdicts(map: Map<string, FactCheckVerdict>): FactCheckVerdict[] {
@@ -92,6 +94,14 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
   const blockDurationSec = deps.blockDurationSec ?? DEFAULT_BLOCK_DURATION_SEC;
   const jobs = new Map<string, ActiveJob>();
   const inFlightBlocks = new Map<string, Promise<void>>();
+
+  const countActiveJobs = (): number => {
+    let count = 0;
+    for (const job of jobs.values()) {
+      if (job.running) count += 1;
+    }
+    return count;
+  };
 
   const emit = (job: ActiveJob, status: VideoStatus): void => {
     if (job.cancelled) return;
@@ -187,6 +197,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
   const drainJob = async (job: ActiveJob): Promise<void> => {
     if (job.running || job.cancelled || job.paused) return;
     job.running = true;
+    deps.onActiveJobsChange?.(countActiveJobs());
 
     try {
       while (!job.cancelled && !job.paused) {
@@ -254,6 +265,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
       }
     } finally {
       job.running = false;
+      deps.onActiveJobsChange?.(countActiveJobs());
     }
   };
 
@@ -323,6 +335,10 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
 
     isRunning(videoId) {
       return jobs.get(videoId)?.running === true;
+    },
+
+    hasActiveJobs() {
+      return countActiveJobs() > 0;
     },
   };
 }

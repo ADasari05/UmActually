@@ -1,14 +1,22 @@
 import { DEFAULT_MODELS, updateProviderSettings } from '@/lib/storage/settings';
 import { ProviderError, type LlmJsonRequest, type LlmJsonResponse } from './types';
 
+export const OPENROUTER_FREE_FALLBACK_MODELS = [
+  'google/gemma-4-26b-a4b-it:free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'openrouter/free',
+] as const;
+
 export const OPENROUTER_PRESET_MODELS = [
   'openrouter/free',
-  'nvidia/nemotron-3.5-super-vl:free',
+  'google/gemma-4-26b-a4b-it:free',
   'meta-llama/llama-3.3-70b-instruct:free',
+  'nvidia/nemotron-3.5-super-vl:free',
 ] as const;
 
 const OPENROUTER_REFERER = 'https://github.com/ADasari05/UmActually';
-const OPENROUTER_MAX_TOKENS = 2048;
+const OPENROUTER_MAX_TOKENS = 4096;
+export const OPENROUTER_TIMEOUT_MS = 28_000;
 
 export interface OpenRouterQuota {
   used: number;
@@ -233,33 +241,56 @@ export async function callOpenRouterChat(
   apiKey: string,
   request: LlmJsonRequest,
   fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = OPENROUTER_TIMEOUT_MS,
 ): Promise<LlmJsonResponse> {
-  const model = request.model?.trim() || DEFAULT_MODELS.openrouter;
-  const maxAttempts = model === 'openrouter/free' ? 2 : 1;
-  let includeReasoningCap = true;
+  const requestedModel = request.model?.trim() || DEFAULT_MODELS.openrouter;
+  const isAutoFree = requestedModel === 'openrouter/free';
+  const maxAttempts = isAutoFree ? 2 : 1;
+  let attempt = 1;
+  let includeReasoningDisable = true;
+  let includeResponseFormat = true;
+  let totalCalls = 0;
   let lastError: ProviderError | null = null;
 
-  for (let attempt = 1; attempt <= maxAttempts + 1; attempt += 1) {
+  while (attempt <= maxAttempts && totalCalls < 5) {
+    totalCalls += 1;
     const bodyPayload: Record<string, unknown> = {
-      model,
+      model: isAutoFree && attempt === 1 ? OPENROUTER_FREE_FALLBACK_MODELS[0] : requestedModel,
       temperature: 0.1,
       max_tokens: OPENROUTER_MAX_TOKENS,
-      response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: request.systemPrompt },
         { role: 'user', content: request.userPrompt },
       ],
     };
-    if (includeReasoningCap) {
-      // Prevent small reasoning models from spending the entire output cap thinking.
-      bodyPayload.reasoning = { effort: 'low' };
+    if (isAutoFree && attempt === 1) {
+      // OpenRouter accepts at most 3 models in the fallback array.
+      bodyPayload.models = [...OPENROUTER_FREE_FALLBACK_MODELS];
     }
+    if (includeResponseFormat && !(isAutoFree && attempt === 2)) {
+      bodyPayload.response_format = { type: 'json_object' };
+    }
+    if (includeReasoningDisable) {
+      // Disable hidden reasoning so free models leave output tokens for JSON.
+      bodyPayload.reasoning = { enabled: false };
+    }
+
+    const controller = new AbortController();
+    const onExternalAbort = (): void => controller.abort();
+    if (request.signal) {
+      if (request.signal.aborted) {
+        controller.abort();
+      } else {
+        request.signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     let response: Response;
     try {
       response = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
-        signal: request.signal,
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey.trim()}`,
@@ -269,26 +300,52 @@ export async function callOpenRouterChat(
         body: JSON.stringify(bodyPayload),
       });
     } catch (err) {
+      if (request.signal?.aborted) throw err;
+      if (controller.signal.aborted) {
+        const timeoutError = new ProviderError(
+          'openrouter',
+          'UNAVAILABLE',
+          'OpenRouter request timed out.',
+        );
+        lastError = timeoutError;
+        if (attempt < maxAttempts) {
+          attempt += 1;
+          continue;
+        }
+        throw timeoutError;
+      }
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
       throw new ProviderError(
         'openrouter',
         'NETWORK_ERROR',
         err instanceof Error ? err.message : 'Network error calling OpenRouter.',
       );
+    } finally {
+      clearTimeout(timeoutId);
+      request.signal?.removeEventListener('abort', onExternalAbort);
     }
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => '');
       const suffix = errorText.slice(0, 180).trim();
 
-      if (response.status === 400 && includeReasoningCap && /reasoning/i.test(suffix)) {
-        includeReasoningCap = false;
+      if (response.status === 400 && includeReasoningDisable && /reasoning/i.test(suffix)) {
+        includeReasoningDisable = false;
+        continue;
+      }
+      if (
+        response.status === 400 &&
+        includeResponseFormat &&
+        /response_format|json_object/i.test(suffix)
+      ) {
+        includeResponseFormat = false;
         continue;
       }
 
       const mapped = mapHttpError(response.status, suffix);
       if (attempt < maxAttempts && response.status >= 500) {
         lastError = mapped;
+        attempt += 1;
         continue;
       }
       throw mapped;
@@ -296,7 +353,7 @@ export async function callOpenRouterChat(
 
     const data = (await response.json()) as OpenRouterCompletionPayload;
     const routedModel =
-      typeof data.model === 'string' && data.model.trim() ? data.model.trim() : model;
+      typeof data.model === 'string' && data.model.trim() ? data.model.trim() : requestedModel;
 
     // OpenRouter can return an embedded error object inside HTTP 200 responses.
     if (data.error) {
@@ -308,6 +365,7 @@ export async function callOpenRouterChat(
       const mapped = mapHttpError(codeNum, errMsg);
       if (attempt < maxAttempts && mapped.code === 'UNAVAILABLE') {
         lastError = mapped;
+        attempt += 1;
         continue;
       }
       throw mapped;
@@ -337,6 +395,7 @@ export async function callOpenRouterChat(
         `OpenRouter returned an empty response (${details}).`,
       );
       if (attempt < maxAttempts) {
+        attempt += 1;
         continue;
       }
       throw lastError;

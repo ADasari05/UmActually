@@ -51,6 +51,10 @@ export type RuntimeMessage =
       videoId: string;
     }
   | {
+      type: 'START_VERIFICATION';
+      tabId?: number;
+    }
+  | {
       type: 'CONNECT_OPENROUTER';
     }
   | {
@@ -119,6 +123,7 @@ export interface MessageResponseMap {
   SEEK_VIDEO: { ok: boolean };
   SETTINGS_UPDATED: { ok: boolean };
   RETRY_VIDEO: { ok: boolean };
+  START_VERIFICATION: { ok: boolean; error?: string };
   CONNECT_OPENROUTER: { ok: boolean; error?: string };
   LOG_EVENT: { ok: boolean };
   GET_LOGS: LogEntry[];
@@ -138,6 +143,7 @@ const RUNTIME_MESSAGE_TYPES: ReadonlySet<string> = new Set<RuntimeMessage['type'
   'SEEK_VIDEO',
   'SETTINGS_UPDATED',
   'RETRY_VIDEO',
+  'START_VERIFICATION',
   'CONNECT_OPENROUTER',
   'LOG_EVENT',
   'GET_LOGS',

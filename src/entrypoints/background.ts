@@ -21,11 +21,27 @@ import {
   type VideoStateSnapshot,
 } from '@/lib/types';
 import { NO_CAPTIONS_MESSAGE } from '@/lib/youtube/captions';
+import { extractVideoIdFromUrl } from '@/lib/youtube/player';
+
+function isYouTubeWatchUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'youtube.com' && host !== 'www.youtube.com' && host !== 'm.youtube.com') {
+      return false;
+    }
+    return extractVideoIdFromUrl(url) !== null;
+  } catch {
+    return false;
+  }
+}
 
 export interface BackgroundOptions {
   cacheStore?: UseStore;
   callLlm?: (request: LlmJsonRequest) => Promise<LlmJsonResponse>;
   retrieveEvidence?: (claims: ExtractedClaim[]) => Promise<Map<string, EvidenceSnippet[]>>;
+  keepAliveIntervalMs?: number;
 }
 
 export function setupBackground(options: BackgroundOptions = {}): void {
@@ -41,6 +57,16 @@ export function setupBackground(options: BackgroundOptions = {}): void {
 
   const tabStates = new Map<number, VideoStateSnapshot>();
   const tabCaptions = new Map<number, CaptionSegment[]>();
+  const pendingStartTabs = new Set<number>();
+  const keepAliveIntervalMs = options.keepAliveIntervalMs ?? 20_000;
+  let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+
+  const stopKeepAlive = (): void => {
+    if (keepAliveTimer !== null) {
+      clearInterval(keepAliveTimer);
+      keepAliveTimer = null;
+    }
+  };
 
   const getOrCreateState = (tabId: number): VideoStateSnapshot => {
     const existing = tabStates.get(tabId);
@@ -76,6 +102,20 @@ export function setupBackground(options: BackgroundOptions = {}): void {
     getCachedVideo: (videoId) => getCachedVideo(videoId, options.cacheStore),
     saveBlockVerdicts: (videoId, blockIndex, verdicts) =>
       saveVideoBlockVerdicts(videoId, blockIndex, verdicts, Date.now(), options.cacheStore),
+    onActiveJobsChange(activeCount) {
+      if (activeCount > 0 && keepAliveTimer === null) {
+        // Keep the MV3 service worker alive while waiting on slow free-tier LLM fetches.
+        keepAliveTimer = setInterval(() => {
+          if (!scheduler.hasActiveJobs()) {
+            stopKeepAlive();
+            return;
+          }
+          void browser.runtime.getPlatformInfo?.().catch?.(() => {});
+        }, keepAliveIntervalMs);
+      } else if (activeCount === 0) {
+        stopKeepAlive();
+      }
+    },
     onUpdate(update) {
       log.info('scheduler_update', `Video ${update.videoId} -> ${update.status.state}`, {
         videoId: update.videoId,
@@ -129,6 +169,30 @@ export function setupBackground(options: BackgroundOptions = {}): void {
     }
   };
 
+  const injectYouTubeScripts = async (tabId: number): Promise<boolean> => {
+    const scriptingApi = browser.scripting;
+    if (!scriptingApi?.executeScript) return false;
+    try {
+      log.info('inject_scripts', `Injecting content scripts into tab ${tabId}`, { tabId });
+      await scriptingApi.executeScript({
+        target: { tabId },
+        files: ['/content-scripts/yt-bridge.js'],
+        world: 'MAIN',
+      });
+      await scriptingApi.executeScript({
+        target: { tabId },
+        files: ['/content-scripts/content.js'],
+      });
+      return true;
+    } catch (err) {
+      log.warn('inject_scripts_error', `Failed to inject scripts into tab ${tabId}`, {
+        tabId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  };
+
   const startTabVerification = (tabId: number): void => {
     const state = tabStates.get(tabId);
     const segments = tabCaptions.get(tabId);
@@ -146,6 +210,7 @@ export function setupBackground(options: BackgroundOptions = {}): void {
     const prevVideoId = tabStates.get(tabId)?.videoId ?? null;
     tabStates.delete(tabId);
     tabCaptions.delete(tabId);
+    pendingStartTabs.delete(tabId);
     cancelIfUnused(prevVideoId);
   });
 
@@ -181,6 +246,7 @@ export function setupBackground(options: BackgroundOptions = {}): void {
         const current = getOrCreateState(tabId);
         const prevVideoId = current.videoId;
         tabCaptions.delete(tabId);
+        pendingStartTabs.delete(tabId);
         const next = createIdleSnapshot(current.theme);
         tabStates.set(tabId, next);
         broadcastState(tabId, next);
@@ -208,6 +274,7 @@ export function setupBackground(options: BackgroundOptions = {}): void {
             videoId: message.videoId,
           });
           tabCaptions.delete(tabId);
+          pendingStartTabs.delete(tabId);
           const next: VideoStateSnapshot = {
             videoId: message.videoId,
             title: message.title,
@@ -238,6 +305,7 @@ export function setupBackground(options: BackgroundOptions = {}): void {
           log.warn('auth_required', `No provider connected for ${message.videoId}`, {
             videoId: message.videoId,
           });
+          pendingStartTabs.delete(tabId);
           const next: VideoStateSnapshot = {
             videoId: message.videoId,
             title: message.title,
@@ -274,17 +342,20 @@ export function setupBackground(options: BackgroundOptions = {}): void {
         broadcastState(tabId, next);
         if (prevVideoId !== message.videoId) cancelIfUnused(prevVideoId);
 
-        if (cached && next.verdicts.length > 0) {
-          log.info('cache_hit', `Loaded cached verdicts for ${message.videoId}`, {
-            videoId: message.videoId,
-            verdictCount: cached.verdicts.length,
-          });
-          void sendTabMessage(tabId, {
-            type: 'VERDICTS_UPDATE',
-            videoId: message.videoId,
-            verdicts: cached.verdicts,
-          });
-        } else if (!cached) {
+        if (cached) {
+          pendingStartTabs.delete(tabId);
+          if (next.verdicts.length > 0) {
+            log.info('cache_hit', `Loaded cached verdicts for ${message.videoId}`, {
+              videoId: message.videoId,
+              verdictCount: cached.verdicts.length,
+            });
+            void sendTabMessage(tabId, {
+              type: 'VERDICTS_UPDATE',
+              videoId: message.videoId,
+              verdicts: cached.verdicts,
+            });
+          }
+        } else if (pendingStartTabs.delete(tabId)) {
           startTabVerification(tabId);
         }
 
@@ -357,7 +428,9 @@ export function setupBackground(options: BackgroundOptions = {}): void {
           connected,
           activeProvider: settings.activeProvider,
         });
-        let restartedAny = false;
+        if (!connected) {
+          pendingStartTabs.clear();
+        }
         for (const [tabId, current] of tabStates.entries()) {
           if (current.videoId && tabCaptions.has(tabId)) {
             if (!connected && current.status.state !== 'NO_CAPTIONS') {
@@ -368,20 +441,101 @@ export function setupBackground(options: BackgroundOptions = {}): void {
               };
               tabStates.set(tabId, next);
               broadcastState(tabId, next);
-            } else if (
-              connected &&
-              (current.status.state === 'AUTH_REQUIRED' ||
-                current.status.state === 'RATE_LIMITED' ||
-                current.status.state === 'ERROR')
-            ) {
-              restartedAny = true;
-              startTabVerification(tabId);
+            } else if (connected && current.status.state === 'AUTH_REQUIRED') {
+              const cached = await getCachedVideo(current.videoId, options.cacheStore).catch(
+                () => null,
+              );
+              const next: VideoStateSnapshot = {
+                ...current,
+                status: cached
+                  ? {
+                      state: 'READY',
+                      checkedUpToSec: current.durationSec,
+                      totalDurationSec: current.durationSec,
+                    }
+                  : { state: 'IDLE' },
+                verdicts: cached?.verdicts ?? [],
+              };
+              tabStates.set(tabId, next);
+              broadcastState(tabId, next);
+              if (cached && cached.verdicts.length > 0) {
+                void sendTabMessage(tabId, {
+                  type: 'VERDICTS_UPDATE',
+                  videoId: current.videoId,
+                  verdicts: cached.verdicts,
+                });
+              }
             }
           }
         }
-        if (connected && !restartedAny && tabCaptions.size === 0) {
+        if (connected && tabCaptions.size === 0) {
           await resyncMissingYouTubeTabs();
         }
+        sendResponse({ ok: true });
+      })();
+      return true;
+    }
+
+    if (message.type === 'START_VERIFICATION') {
+      void (async () => {
+        const settings = await getProviderSettings();
+        if (!hasConnectedProvider(settings)) {
+          sendResponse({ ok: false, error: 'Connect an AI provider first.' });
+          return;
+        }
+
+        const tabId = await resolveActiveTabId(message.tabId ?? sender.tab?.id);
+        if (tabId === undefined) {
+          sendResponse({ ok: false, error: 'No active tab found.' });
+          return;
+        }
+
+        log.info('start_verification', `User requested verification for tab ${tabId}`, { tabId });
+        const state = tabStates.get(tabId);
+        const segments = tabCaptions.get(tabId);
+        if (state?.status.state === 'NO_CAPTIONS') {
+          sendResponse({ ok: false, error: NO_CAPTIONS_MESSAGE });
+          return;
+        }
+        if (state?.videoId && segments?.length) {
+          startTabVerification(tabId);
+          sendResponse({ ok: true });
+          return;
+        }
+
+        let tab = await browser.tabs.get(tabId).catch(() => undefined);
+        if (!tab) {
+          const [activeTab] = await browser.tabs
+            .query({ active: true, currentWindow: true })
+            .catch(() => []);
+          tab = activeTab;
+        }
+
+        if (!isYouTubeWatchUrl(tab?.url)) {
+          log.warn('start_verification_no_video', `No YouTube watch video in tab ${tabId}`, {
+            tabId,
+          });
+          sendResponse({
+            ok: false,
+            error: 'No YouTube video detected in this tab. Open a YouTube video and try again.',
+          });
+          return;
+        }
+
+        pendingStartTabs.add(tabId);
+        const synced = await sendTabMessage(tabId, { type: 'REQUEST_VIDEO_SYNC' });
+        if (!synced) {
+          const injected = await injectYouTubeScripts(tabId);
+          if (!injected) {
+            pendingStartTabs.delete(tabId);
+            sendResponse({
+              ok: false,
+              error: 'Could not connect to this YouTube tab. Refresh the page and try again.',
+            });
+            return;
+          }
+        }
+
         sendResponse({ ok: true });
       })();
       return true;
