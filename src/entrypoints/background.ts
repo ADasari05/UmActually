@@ -1,17 +1,28 @@
 import type { UseStore } from 'idb-keyval';
 import { isRuntimeMessage, sendTabMessage } from '@/lib/messaging';
+import { createVerificationScheduler } from '@/lib/pipeline/scheduler';
 import { connectOpenRouterPkce } from '@/lib/providers/openrouter';
-import { getCachedVideo } from '@/lib/storage/cache';
+import { callActiveProvider } from '@/lib/providers/router';
+import type { LlmJsonRequest, LlmJsonResponse } from '@/lib/providers/types';
+import { retrieveEvidenceForClaims } from '@/lib/retrieval/waterfall';
+import { getCachedVideo, saveVideoBlockVerdicts } from '@/lib/storage/cache';
 import { getProviderSettings, hasConnectedProvider } from '@/lib/storage/settings';
 import {
   createIdleSnapshot,
   type CaptionSegment,
+  type EvidenceSnippet,
+  type ExtractedClaim,
   type VideoStateSnapshot,
-  type VideoStatus,
 } from '@/lib/types';
 import { NO_CAPTIONS_MESSAGE } from '@/lib/youtube/captions';
 
-export function setupBackground(options?: { cacheStore?: UseStore }): void {
+export interface BackgroundOptions {
+  cacheStore?: UseStore;
+  callLlm?: (request: LlmJsonRequest) => Promise<LlmJsonResponse>;
+  retrieveEvidence?: (claims: ExtractedClaim[]) => Promise<Map<string, EvidenceSnippet[]>>;
+}
+
+export function setupBackground(options: BackgroundOptions = {}): void {
   browser.sidePanel
     ?.setPanelBehavior?.({ openPanelOnActionClick: true })
     .catch((err: unknown) => {
@@ -39,15 +50,70 @@ export function setupBackground(options?: { cacheStore?: UseStore }): void {
       .catch(() => {});
   };
 
+  const cancelIfUnused = (videoId: string | null): void => {
+    if (!videoId) return;
+    for (const state of tabStates.values()) {
+      if (state.videoId === videoId) return;
+    }
+    scheduler.cancelVideo(videoId);
+  };
+
+  const scheduler = createVerificationScheduler({
+    callLlm: options.callLlm ?? ((req) => callActiveProvider(req)),
+    retrieveEvidence:
+      options.retrieveEvidence ??
+      ((claims) => retrieveEvidenceForClaims(claims, { cacheStore: options.cacheStore })),
+    getCachedVideo: (videoId) => getCachedVideo(videoId, options.cacheStore),
+    saveBlockVerdicts: (videoId, blockIndex, verdicts) =>
+      saveVideoBlockVerdicts(videoId, blockIndex, verdicts, Date.now(), options.cacheStore),
+    onUpdate(update) {
+      for (const [tabId, current] of tabStates.entries()) {
+        if (current.videoId !== update.videoId) continue;
+        const next: VideoStateSnapshot = {
+          ...current,
+          status: update.status,
+          verdicts: update.verdicts,
+        };
+        tabStates.set(tabId, next);
+        broadcastState(tabId, next);
+        void sendTabMessage(tabId, {
+          type: 'VERDICTS_UPDATE',
+          videoId: update.videoId,
+          verdicts: update.verdicts,
+        });
+        void sendTabMessage(tabId, {
+          type: 'STATUS_UPDATE',
+          videoId: update.videoId,
+          status: update.status,
+        });
+      }
+    },
+  });
+
   const resolveActiveTabId = async (explicitTabId?: number): Promise<number | undefined> => {
     if (explicitTabId !== undefined) return explicitTabId;
     const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
     return activeTab?.id;
   };
 
+  const startTabVerification = (tabId: number): void => {
+    const state = tabStates.get(tabId);
+    const segments = tabCaptions.get(tabId);
+    if (!state?.videoId || !segments?.length) return;
+    void scheduler.startVideo({
+      videoId: state.videoId,
+      title: state.title,
+      durationSec: state.durationSec,
+      segments,
+      currentTimeSec: state.currentTimeSec,
+    });
+  };
+
   browser.tabs.onRemoved.addListener((tabId) => {
+    const prevVideoId = tabStates.get(tabId)?.videoId ?? null;
     tabStates.delete(tabId);
     tabCaptions.delete(tabId);
+    cancelIfUnused(prevVideoId);
   });
 
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -77,10 +143,12 @@ export function setupBackground(options?: { cacheStore?: UseStore }): void {
       const tabId = sender.tab?.id;
       if (tabId !== undefined) {
         const current = getOrCreateState(tabId);
+        const prevVideoId = current.videoId;
         tabCaptions.delete(tabId);
         const next = createIdleSnapshot(current.theme);
         tabStates.set(tabId, next);
         broadcastState(tabId, next);
+        cancelIfUnused(prevVideoId);
       }
       sendResponse({ ok: true });
       return true;
@@ -95,6 +163,7 @@ export function setupBackground(options?: { cacheStore?: UseStore }): void {
 
       void (async () => {
         const current = getOrCreateState(tabId);
+        const prevVideoId = current.videoId;
         const hasSegments = message.hasEnglishCaptions && Boolean(message.segments?.length);
 
         if (!hasSegments) {
@@ -110,40 +179,62 @@ export function setupBackground(options?: { cacheStore?: UseStore }): void {
           };
           tabStates.set(tabId, next);
           broadcastState(tabId, next);
+          if (prevVideoId !== message.videoId) cancelIfUnused(prevVideoId);
           sendResponse({ ok: true });
           return;
         }
 
-        tabCaptions.set(tabId, message.segments ?? []);
+        const segments = message.segments ?? [];
+        tabCaptions.set(tabId, segments);
         const settings = await getProviderSettings();
-        let status: VideoStatus = { state: 'IDLE' };
-        let verdicts = [] as VideoStateSnapshot['verdicts'];
 
         if (!hasConnectedProvider(settings)) {
-          status = { state: 'AUTH_REQUIRED' };
-        } else {
-          const cached = await getCachedVideo(message.videoId, options?.cacheStore).catch(() => null);
-          if (cached) {
-            verdicts = cached.verdicts;
-            status = {
-              state: 'READY',
-              checkedUpToSec: message.durationSec,
-              totalDurationSec: message.durationSec,
-            };
-          }
+          const next: VideoStateSnapshot = {
+            videoId: message.videoId,
+            title: message.title,
+            durationSec: message.durationSec,
+            currentTimeSec: 0,
+            theme: current.theme,
+            status: { state: 'AUTH_REQUIRED' },
+            verdicts: [],
+          };
+          tabStates.set(tabId, next);
+          broadcastState(tabId, next);
+          if (prevVideoId !== message.videoId) cancelIfUnused(prevVideoId);
+          sendResponse({ ok: true });
+          return;
         }
 
+        const cached = await getCachedVideo(message.videoId, options.cacheStore).catch(() => null);
         const next: VideoStateSnapshot = {
           videoId: message.videoId,
           title: message.title,
           durationSec: message.durationSec,
           currentTimeSec: 0,
           theme: current.theme,
-          status,
-          verdicts,
+          status: cached
+            ? {
+                state: 'READY',
+                checkedUpToSec: message.durationSec,
+                totalDurationSec: message.durationSec,
+              }
+            : { state: 'IDLE' },
+          verdicts: cached?.verdicts ?? [],
         };
         tabStates.set(tabId, next);
         broadcastState(tabId, next);
+        if (prevVideoId !== message.videoId) cancelIfUnused(prevVideoId);
+
+        if (cached && next.verdicts.length > 0) {
+          void sendTabMessage(tabId, {
+            type: 'VERDICTS_UPDATE',
+            videoId: message.videoId,
+            verdicts: cached.verdicts,
+          });
+        } else if (!cached) {
+          startTabVerification(tabId);
+        }
+
         sendResponse({ ok: true });
       })();
       return true;
@@ -160,6 +251,9 @@ export function setupBackground(options?: { cacheStore?: UseStore }): void {
           };
           tabStates.set(tabId, next);
           broadcastState(tabId, next);
+          if (message.isSeek) {
+            scheduler.prioritizeTime(message.videoId, message.currentTimeSec);
+          }
         }
       }
       sendResponse({ ok: true });
@@ -205,34 +299,35 @@ export function setupBackground(options?: { cacheStore?: UseStore }): void {
         for (const [tabId, current] of tabStates.entries()) {
           if (current.videoId && tabCaptions.has(tabId)) {
             if (!connected && current.status.state !== 'NO_CAPTIONS') {
+              scheduler.cancelVideo(current.videoId);
               const next: VideoStateSnapshot = {
                 ...current,
                 status: { state: 'AUTH_REQUIRED' },
               };
               tabStates.set(tabId, next);
               broadcastState(tabId, next);
-            } else if (connected && current.status.state === 'AUTH_REQUIRED') {
-              const cached = await getCachedVideo(current.videoId, options?.cacheStore).catch(
-                () => null,
-              );
-              const next: VideoStateSnapshot = {
-                ...current,
-                verdicts: cached?.verdicts ?? [],
-                status: cached
-                  ? {
-                      state: 'READY',
-                      checkedUpToSec: current.durationSec,
-                      totalDurationSec: current.durationSec,
-                    }
-                  : { state: 'IDLE' },
-              };
-              tabStates.set(tabId, next);
-              broadcastState(tabId, next);
+            } else if (
+              connected &&
+              (current.status.state === 'AUTH_REQUIRED' ||
+                current.status.state === 'RATE_LIMITED' ||
+                current.status.state === 'ERROR')
+            ) {
+              startTabVerification(tabId);
             }
           }
         }
         sendResponse({ ok: true });
       })();
+      return true;
+    }
+
+    if (message.type === 'RETRY_VIDEO') {
+      for (const [tabId, current] of tabStates.entries()) {
+        if (current.videoId === message.videoId && tabCaptions.has(tabId)) {
+          startTabVerification(tabId);
+        }
+      }
+      sendResponse({ ok: true });
       return true;
     }
 

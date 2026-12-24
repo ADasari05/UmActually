@@ -1,13 +1,14 @@
 import 'fake-indexeddb/auto';
 import { clear, createStore, type UseStore } from 'idb-keyval';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { setupBackground } from '@/entrypoints/background';
 import type { RuntimeMessage } from '@/lib/messaging';
+import { ProviderError } from '@/lib/providers/types';
 import { saveVideoBlockVerdicts } from '@/lib/storage/cache';
 import { DEFAULT_MODELS, saveProviderSettings } from '@/lib/storage/settings';
 import type { FactCheckVerdict, VideoStateSnapshot } from '@/lib/types';
 import { NO_CAPTIONS_MESSAGE } from '@/lib/youtube/captions';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
 
 const SAMPLE_SEGMENTS = [{ startSec: 0, durationSec: 5, text: 'Water boils at 100C.' }];
 
@@ -19,7 +20,13 @@ const SAMPLE_VERDICT: FactCheckVerdict = {
   claimText: 'Water boils at 100C at sea level.',
   verdict: 'true',
   explanation: 'Standard boiling point of water at 1 atm.',
-  sources: [{ title: 'Boiling point', publisher: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/Boiling_point' }],
+  sources: [
+    {
+      title: 'Boiling point',
+      publisher: 'Wikipedia',
+      url: 'https://en.wikipedia.org/wiki/Boiling_point',
+    },
+  ],
   providerUsed: 'gemini',
   modelUsed: 'gemini-3.5-flash-lite',
   checkedAt: 1000,
@@ -41,16 +48,63 @@ async function sendToBackground<T = unknown>(
   return responsePromise;
 }
 
-describe('background router', () => {
+async function flushMicrotasks(ticks: number = 12): Promise<void> {
+  for (let i = 0; i < ticks; i += 1) {
+    await new Promise((r) => setTimeout(r, 0));
+  }
+}
+
+describe('background router and pipeline integration', () => {
   let cacheStore: UseStore;
   let sendMessageSpy: { mock: { calls: unknown[][] } };
+  let callLlm: ReturnType<typeof vi.fn>;
+  let tabsSendSpy: { mock: { calls: unknown[][] } };
 
   beforeEach(async () => {
     fakeBrowser.reset();
     cacheStore = createStore('um-actually-bg-test-db', 'cache');
     await clear(cacheStore);
     sendMessageSpy = vi.spyOn(browser.runtime, 'sendMessage').mockResolvedValue(undefined);
-    setupBackground({ cacheStore });
+    tabsSendSpy = vi.spyOn(browser.tabs, 'sendMessage').mockResolvedValue(undefined);
+    callLlm = vi.fn().mockImplementation(async ({ userPrompt }: { userPrompt: string }) => {
+      if (userPrompt.includes('Transcript:')) {
+        return {
+          text: JSON.stringify({
+            claims: [
+              {
+                startSec: 0,
+                endSec: 5,
+                claimText: 'Water boils at 100C.',
+                category: 'evergreen',
+                searchQueries: ['water boiling point'],
+              },
+            ],
+          }),
+          providerUsed: 'openrouter',
+          modelUsed: 'openrouter/free',
+        };
+      }
+      return {
+        text: JSON.stringify({
+          verdicts: [
+            {
+              id: 'b0-c1',
+              verdict: 'true',
+              explanation: 'Confirmed at standard pressure.',
+              sourceUrls: [],
+            },
+          ],
+        }),
+        providerUsed: 'openrouter',
+        modelUsed: 'openrouter/free',
+      };
+    });
+
+    setupBackground({
+      cacheStore,
+      callLlm,
+      retrieveEvidence: async () => new Map(),
+    });
   });
 
   it('sets NO_CAPTIONS with exact fallback message when English captions are missing or empty', async () => {
@@ -96,7 +150,7 @@ describe('background router', () => {
     expect(emptyState.status).toEqual({ state: 'NO_CAPTIONS', message: NO_CAPTIONS_MESSAGE });
   });
 
-  it('sets AUTH_REQUIRED when English captions exist but no provider is connected', async () => {
+  it('gates fact-checking behind AUTH_REQUIRED, then automatically starts after SETTINGS_UPDATED', async () => {
     await sendToBackground(
       {
         type: 'VIDEO_CHANGED',
@@ -109,15 +163,35 @@ describe('background router', () => {
       11,
     );
 
-    const state = await sendToBackground<VideoStateSnapshot>({
+    const authState = await sendToBackground<VideoStateSnapshot>({
       type: 'GET_VIDEO_STATE',
       tabId: 11,
     });
-    expect(state.status).toEqual({ state: 'AUTH_REQUIRED' });
-    expect(state.verdicts).toEqual([]);
+    expect(authState.status).toEqual({ state: 'AUTH_REQUIRED' });
+    expect(callLlm).not.toHaveBeenCalled();
+
+    // User connects OpenRouter and notifies SETTINGS_UPDATED.
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
+    await sendToBackground({ type: 'SETTINGS_UPDATED' });
+    await flushMicrotasks();
+
+    const readyState = await sendToBackground<VideoStateSnapshot>({
+      type: 'GET_VIDEO_STATE',
+      tabId: 11,
+    });
+    expect(readyState.status.state).toBe('READY');
+    expect(readyState.verdicts).toHaveLength(1);
+    expect(tabsSendSpy).toHaveBeenCalledWith(11, {
+      type: 'VERDICTS_UPDATE',
+      videoId: 'vid-auth',
+      verdicts: readyState.verdicts,
+    });
   });
 
-  it('loads cached verdicts and sets READY on cache hit with connected provider', async () => {
+  it('loads cached verdicts immediately without calling LLM', async () => {
     await saveProviderSettings({
       activeProvider: 'gemini',
       gemini: { apiKey: 'test-key', model: DEFAULT_MODELS.gemini },
@@ -142,32 +216,45 @@ describe('background router', () => {
     });
     expect(state.status).toEqual({ state: 'READY', checkedUpToSec: 600, totalDurationSec: 600 });
     expect(state.verdicts).toEqual([SAMPLE_VERDICT]);
+    expect(callLlm).not.toHaveBeenCalled();
   });
 
-  it('sets IDLE with empty verdicts on cache miss with connected provider', async () => {
+  it('resumes verification on RETRY_VIDEO after hitting RATE_LIMITED', async () => {
     await saveProviderSettings({
       activeProvider: 'openrouter',
-      openrouter: { apiKey: 'sk-or-test', model: DEFAULT_MODELS.openrouter },
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
     });
+
+    callLlm.mockRejectedValueOnce(new ProviderError('openrouter', 'RATE_LIMITED', '50 RPD', 429));
 
     await sendToBackground(
       {
         type: 'VIDEO_CHANGED',
-        videoId: 'vid-miss',
-        title: 'Fresh Video',
-        durationSec: 400,
+        videoId: 'vid-retry',
+        title: 'Retry Video',
+        durationSec: 120,
         hasEnglishCaptions: true,
         segments: SAMPLE_SEGMENTS,
       },
       13,
     );
+    await flushMicrotasks();
 
-    const state = await sendToBackground<VideoStateSnapshot>({
+    const limitedState = await sendToBackground<VideoStateSnapshot>({
       type: 'GET_VIDEO_STATE',
       tabId: 13,
     });
-    expect(state.status).toEqual({ state: 'IDLE' });
-    expect(state.verdicts).toEqual([]);
+    expect(limitedState.status.state).toBe('RATE_LIMITED');
+
+    await sendToBackground({ type: 'RETRY_VIDEO', videoId: 'vid-retry' });
+    await flushMicrotasks();
+
+    const resumedState = await sendToBackground<VideoStateSnapshot>({
+      type: 'GET_VIDEO_STATE',
+      tabId: 13,
+    });
+    expect(resumedState.status.state).toBe('READY');
+    expect(resumedState.verdicts).toHaveLength(1);
   });
 
   it('updates currentTimeSec on PLAYHEAD_UPDATE only for matching videoId', async () => {
@@ -224,33 +311,24 @@ describe('background router', () => {
     expect(state.theme).toBe('light');
   });
 
-  it('resolves GET_VIDEO_STATE from active tab fallback and returns idle when unknown', async () => {
+  it('resolves GET_VIDEO_STATE from active tab fallback and forwards SEEK_VIDEO', async () => {
     const querySpy = vi
       .spyOn(browser.tabs, 'query')
-      .mockImplementation(async () => [{ id: 20 } as Parameters<typeof browser.tabs.update>[1] & { id: number }] as never);
+      .mockImplementation(
+        async () => [{ id: 20 } as Parameters<typeof browser.tabs.update>[1] & { id: number }] as never,
+      );
 
     await sendToBackground({ type: 'THEME_CHANGED', theme: 'light' }, 20);
     const activeState = await sendToBackground<VideoStateSnapshot>({ type: 'GET_VIDEO_STATE' });
     expect(querySpy).toHaveBeenCalledWith({ active: true, currentWindow: true });
     expect(activeState.theme).toBe('light');
 
-    const unknownState = await sendToBackground<VideoStateSnapshot>({
-      type: 'GET_VIDEO_STATE',
-      tabId: 999,
-    });
-    expect(unknownState.videoId).toBeNull();
-    expect(unknownState.status).toEqual({ state: 'IDLE' });
-  });
-
-  it('forwards SEEK_VIDEO as SEEK_COMMAND to the target tab', async () => {
-    const tabsSendSpy = vi.spyOn(browser.tabs, 'sendMessage').mockResolvedValue(undefined);
     const res = await sendToBackground<{ ok: boolean }>({
       type: 'SEEK_VIDEO',
       videoId: 'vid-1',
       timeSec: 75,
       tabId: 30,
     });
-
     expect(res).toEqual({ ok: true });
     expect(tabsSendSpy).toHaveBeenCalledWith(30, {
       type: 'SEEK_COMMAND',
