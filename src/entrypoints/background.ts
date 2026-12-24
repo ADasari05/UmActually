@@ -96,6 +96,19 @@ export function setupBackground(options: BackgroundOptions = {}): void {
     return activeTab?.id;
   };
 
+  const resyncMissingYouTubeTabs = async (): Promise<void> => {
+    try {
+      const watchTabs = await browser.tabs.query({ url: '*://www.youtube.com/watch*' });
+      for (const tab of watchTabs) {
+        if (tab.id !== undefined && !tabCaptions.has(tab.id)) {
+          void sendTabMessage(tab.id, { type: 'REQUEST_VIDEO_SYNC' });
+        }
+      }
+    } catch {
+      // Ignore query failures in restricted test environments.
+    }
+  };
+
   const startTabVerification = (tabId: number): void => {
     const state = tabStates.get(tabId);
     const segments = tabCaptions.get(tabId);
@@ -123,6 +136,9 @@ export function setupBackground(options: BackgroundOptions = {}): void {
       void (async () => {
         const tabId = await resolveActiveTabId(message.tabId ?? sender.tab?.id);
         const snapshot = tabId !== undefined ? tabStates.get(tabId) : undefined;
+        if (!snapshot && tabId !== undefined) {
+          void sendTabMessage(tabId, { type: 'REQUEST_VIDEO_SYNC' });
+        }
         sendResponse(snapshot ?? createIdleSnapshot());
       })();
       return true;
@@ -296,6 +312,7 @@ export function setupBackground(options: BackgroundOptions = {}): void {
       void (async () => {
         const settings = await getProviderSettings();
         const connected = hasConnectedProvider(settings);
+        let restartedAny = false;
         for (const [tabId, current] of tabStates.entries()) {
           if (current.videoId && tabCaptions.has(tabId)) {
             if (!connected && current.status.state !== 'NO_CAPTIONS') {
@@ -312,9 +329,13 @@ export function setupBackground(options: BackgroundOptions = {}): void {
                 current.status.state === 'RATE_LIMITED' ||
                 current.status.state === 'ERROR')
             ) {
+              restartedAny = true;
               startTabVerification(tabId);
             }
           }
+        }
+        if (connected && !restartedAny && tabCaptions.size === 0) {
+          await resyncMissingYouTubeTabs();
         }
         sendResponse({ ok: true });
       })();
