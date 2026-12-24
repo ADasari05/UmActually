@@ -335,3 +335,117 @@ export async function fetchWatchPagePlayerResponse(
   const html = await response.text();
   return extractPlayerResponseFromHtml(html);
 }
+
+export function parseTimestampLabel(label: string): number | null {
+  const trimmed = label.trim();
+  if (!/^\d+(?::\d{1,2}){1,2}$/.test(trimmed)) return null;
+  const parts = trimmed.split(':').map((p) => Number.parseInt(p, 10));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) {
+    const [mins, secs] = parts;
+    return mins! * 60 + secs!;
+  }
+  const [hours, mins, secs] = parts;
+  return hours! * 3600 + mins! * 60 + secs!;
+}
+
+function finalizeDomSegments(raw: Array<{ startSec: number; text: string }>): CaptionSegment[] {
+  const sorted = raw
+    .filter((item) => item.text.length > 0 && Number.isFinite(item.startSec))
+    .sort((a, b) => a.startSec - b.startSec);
+
+  return sorted.map((item, idx) => {
+    const next = sorted[idx + 1];
+    const delta = next ? next.startSec - item.startSec : 5;
+    const durationSec = Math.min(15, Math.max(1, delta));
+    return {
+      startSec: item.startSec,
+      durationSec,
+      text: item.text,
+    };
+  });
+}
+
+export function extractTranscriptSegmentsFromDom(doc: Document = document): CaptionSegment[] {
+  const modernNodes = doc.querySelectorAll('transcript-segment-view-model');
+  if (modernNodes.length > 0) {
+    const collected: Array<{ startSec: number; text: string }> = [];
+    modernNodes.forEach((node) => {
+      const tsText = node.querySelector('.ytwTranscriptSegmentViewModelTimestamp')?.textContent ?? '';
+      const startSec = parseTimestampLabel(tsText);
+      const bodyText =
+        node.querySelector('span[role="text"], .ytAttributedStringHost')?.textContent ?? '';
+      const text = normalizeWhitespace(bodyText);
+      if (startSec !== null && text) {
+        collected.push({ startSec, text });
+      }
+    });
+    if (collected.length > 0) return finalizeDomSegments(collected);
+  }
+
+  const legacyNodes = doc.querySelectorAll('ytd-transcript-segment-renderer');
+  if (legacyNodes.length > 0) {
+    const collected: Array<{ startSec: number; text: string }> = [];
+    legacyNodes.forEach((node) => {
+      const tsText = node.querySelector('.segment-timestamp')?.textContent ?? '';
+      const startSec = parseTimestampLabel(tsText);
+      const bodyText = node.querySelector('.segment-text')?.textContent ?? '';
+      const text = normalizeWhitespace(bodyText);
+      if (startSec !== null && text) {
+        collected.push({ startSec, text });
+      }
+    });
+    if (collected.length > 0) return finalizeDomSegments(collected);
+  }
+
+  return [];
+}
+
+function findShowTranscriptButton(doc: Document): HTMLButtonElement | null {
+  const labeled = doc.querySelector('button[aria-label*="Show transcript" i]');
+  if (labeled instanceof HTMLButtonElement) return labeled;
+  const buttons = doc.querySelectorAll('button');
+  for (const button of buttons) {
+    if (/^show transcript$/i.test(button.textContent?.trim() ?? '')) {
+      return button;
+    }
+  }
+  return null;
+}
+
+export async function loadTranscriptSegmentsFromPanel(
+  doc: Document = document,
+  timeoutMs: number = 4000,
+): Promise<CaptionSegment[]> {
+  const existing = extractTranscriptSegmentsFromDom(doc);
+  if (existing.length > 0) return existing;
+
+  let showButton = findShowTranscriptButton(doc);
+  if (!showButton) {
+    const expandButton = doc.querySelector<HTMLElement>('#expand, tp-yt-paper-button#expand');
+    if (expandButton) {
+      expandButton.click();
+      await new Promise((r) => setTimeout(r, 300));
+      showButton = findShowTranscriptButton(doc);
+    }
+  }
+
+  if (!showButton) return [];
+  showButton.click();
+
+  const deadline = Date.now() + timeoutMs;
+  let segments: CaptionSegment[] = [];
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 150));
+    segments = extractTranscriptSegmentsFromDom(doc);
+    if (segments.length > 0) break;
+  }
+
+  // Close the native panel so YouTube's layout stays clean.
+  const closeButton = doc.querySelector<HTMLElement>(
+    'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-searchable-transcript"] #visibility-button button, button[aria-label*="Close transcript" i]',
+  );
+  closeButton?.click();
+
+  return segments;
+}

@@ -8,6 +8,7 @@ import {
   formatTimestamp,
   getBlockIndexForTime,
   parseJson3Captions,
+  parseTimestampLabel,
   parseXmlCaptions,
   selectEnglishCaptionTrack,
   type YouTubeCaptionTrack,
@@ -177,5 +178,13 @@ describe('YouTube captions utilities', () => {
 
     const failFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('err', { status: 404 }));
     expect(await fetchWatchPagePlayerResponse('missing', failFetch)).toBeNull();
+  });
+
+  it('parses YouTube transcript timestamp labels into seconds', () => {
+    expect(parseTimestampLabel('0:01')).toBe(1);
+    expect(parseTimestampLabel('12:34')).toBe(754);
+    expect(parseTimestampLabel('1:05:02')).toBe(3902);
+    expect(parseTimestampLabel('bad')).toBeNull();
+    expect(parseTimestampLabel('12')).toBeNull();
   });
 });

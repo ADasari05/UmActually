@@ -9,6 +9,7 @@ import {
   YT_BRIDGE_RESPONSE_EVENT,
   fetchCaptionSegments,
   fetchWatchPagePlayerResponse,
+  loadTranscriptSegmentsFromPanel,
   selectEnglishCaptionTrack,
   type YouTubePlayerResponse,
 } from '@/lib/youtube/captions';
@@ -385,8 +386,13 @@ export default defineContentScript({
           }
 
           try {
-            const segments = await fetchCaptionSegments(track);
+            let segments = await fetchCaptionSegments(track).catch(() => []);
             if (seq !== loadSeq) return;
+
+            if (segments.length === 0) {
+              segments = await loadTranscriptSegmentsFromPanel(document);
+              if (seq !== loadSeq) return;
+            }
 
             await sendRuntimeMessage({
               type: 'VIDEO_CHANGED',
