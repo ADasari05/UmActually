@@ -16,6 +16,7 @@ export const OPENROUTER_PRESET_MODELS = [
 
 const OPENROUTER_REFERER = 'https://github.com/ADasari05/UmActually';
 const OPENROUTER_MAX_TOKENS = 4096;
+export const OPENROUTER_TIMEOUT_MS = 28_000;
 
 export interface OpenRouterQuota {
   used: number;
@@ -240,6 +241,7 @@ export async function callOpenRouterChat(
   apiKey: string,
   request: LlmJsonRequest,
   fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = OPENROUTER_TIMEOUT_MS,
 ): Promise<LlmJsonResponse> {
   const requestedModel = request.model?.trim() || DEFAULT_MODELS.openrouter;
   const isAutoFree = requestedModel === 'openrouter/free';
@@ -273,11 +275,22 @@ export async function callOpenRouterChat(
       bodyPayload.reasoning = { enabled: false };
     }
 
+    const controller = new AbortController();
+    const onExternalAbort = (): void => controller.abort();
+    if (request.signal) {
+      if (request.signal.aborted) {
+        controller.abort();
+      } else {
+        request.signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
     let response: Response;
     try {
       response = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
-        signal: request.signal,
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey.trim()}`,
@@ -287,12 +300,29 @@ export async function callOpenRouterChat(
         body: JSON.stringify(bodyPayload),
       });
     } catch (err) {
+      if (request.signal?.aborted) throw err;
+      if (controller.signal.aborted) {
+        const timeoutError = new ProviderError(
+          'openrouter',
+          'UNAVAILABLE',
+          'OpenRouter request timed out.',
+        );
+        lastError = timeoutError;
+        if (attempt < maxAttempts) {
+          attempt += 1;
+          continue;
+        }
+        throw timeoutError;
+      }
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
       throw new ProviderError(
         'openrouter',
         'NETWORK_ERROR',
         err instanceof Error ? err.message : 'Network error calling OpenRouter.',
       );
+    } finally {
+      clearTimeout(timeoutId);
+      request.signal?.removeEventListener('abort', onExternalAbort);
     }
 
     if (!response.ok) {

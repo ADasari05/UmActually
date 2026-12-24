@@ -35,6 +35,7 @@ export interface BackgroundOptions {
   cacheStore?: UseStore;
   callLlm?: (request: LlmJsonRequest) => Promise<LlmJsonResponse>;
   retrieveEvidence?: (claims: ExtractedClaim[]) => Promise<Map<string, EvidenceSnippet[]>>;
+  keepAliveIntervalMs?: number;
 }
 
 export function setupBackground(options: BackgroundOptions = {}): void {
@@ -47,6 +48,15 @@ export function setupBackground(options: BackgroundOptions = {}): void {
   const tabStates = new Map<number, VideoStateSnapshot>();
   const tabCaptions = new Map<number, CaptionSegment[]>();
   const pendingStartTabs = new Set<number>();
+  const keepAliveIntervalMs = options.keepAliveIntervalMs ?? 20_000;
+  let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+
+  const stopKeepAlive = (): void => {
+    if (keepAliveTimer !== null) {
+      clearInterval(keepAliveTimer);
+      keepAliveTimer = null;
+    }
+  };
 
   const getOrCreateState = (tabId: number): VideoStateSnapshot => {
     const existing = tabStates.get(tabId);
@@ -82,6 +92,20 @@ export function setupBackground(options: BackgroundOptions = {}): void {
     getCachedVideo: (videoId) => getCachedVideo(videoId, options.cacheStore),
     saveBlockVerdicts: (videoId, blockIndex, verdicts) =>
       saveVideoBlockVerdicts(videoId, blockIndex, verdicts, Date.now(), options.cacheStore),
+    onActiveJobsChange(activeCount) {
+      if (activeCount > 0 && keepAliveTimer === null) {
+        // Keep the MV3 service worker alive while waiting on slow free-tier LLM fetches.
+        keepAliveTimer = setInterval(() => {
+          if (!scheduler.hasActiveJobs()) {
+            stopKeepAlive();
+            return;
+          }
+          void browser.runtime.getPlatformInfo?.().catch?.(() => {});
+        }, keepAliveIntervalMs);
+      } else if (activeCount === 0) {
+        stopKeepAlive();
+      }
+    },
     onUpdate(update) {
       for (const [tabId, current] of tabStates.entries()) {
         if (current.videoId !== update.videoId) continue;

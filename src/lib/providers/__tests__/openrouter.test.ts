@@ -248,4 +248,52 @@ describe('OpenRouter PKCE and chat client', () => {
     const badFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('err', { status: 500 }));
     expect(await fetchOpenRouterKeyQuota('sk-or-test', badFetch)).toBeNull();
   });
+
+  it('aborts hung requests on timeout and falls back, while preserving external AbortError', async () => {
+    const timeoutThenOk = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce((_url, init) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      })
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            model: 'openrouter/free',
+            choices: [{ finish_reason: 'stop', message: { content: '{"claims":[]}' } }],
+          }),
+        ),
+      );
+
+    const recovered = await callOpenRouterChat(
+      'sk-or-test',
+      { systemPrompt: 's', userPrompt: 'u', model: 'openrouter/free' },
+      timeoutThenOk,
+      25,
+    );
+    expect(timeoutThenOk).toHaveBeenCalledTimes(2);
+    expect(recovered.text).toBe('{"claims":[]}');
+
+    const externalAbort = new AbortController();
+    externalAbort.abort();
+    const abortedFetch = vi.fn<typeof fetch>().mockImplementation((_url, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        if (init?.signal?.aborted) {
+          reject(new DOMException('Cancelled', 'AbortError'));
+        }
+      });
+    });
+
+    await expect(
+      callOpenRouterChat(
+        'sk-or-test',
+        { systemPrompt: 's', userPrompt: 'u', signal: externalAbort.signal },
+        abortedFetch,
+        500,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });

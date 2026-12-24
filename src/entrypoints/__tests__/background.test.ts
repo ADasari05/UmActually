@@ -492,4 +492,62 @@ describe('background router and pipeline integration', () => {
     await sendToBackground({ type: 'SETTINGS_UPDATED' });
     expect(tabsSendSpy).toHaveBeenCalledWith(77, { type: 'REQUEST_VIDEO_SYNC' });
   });
+
+  it('runs MV3 keepalive pings while verification is active and stops after completion', async () => {
+    fakeBrowser.reset();
+    const localStore = createStore('um-actually-keepalive-test-db', 'cache');
+    await clear(localStore);
+    vi.spyOn(browser.runtime, 'sendMessage').mockResolvedValue(undefined);
+    vi.spyOn(browser.tabs, 'sendMessage').mockResolvedValue(undefined);
+
+    const getPlatformInfo = vi.fn().mockResolvedValue({ os: 'mac', arch: 'arm64' });
+    Object.assign(browser.runtime, { getPlatformInfo });
+
+    let releaseLlm!: () => void;
+    const deferredCall = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseLlm = () =>
+            resolve({
+              text: JSON.stringify({ claims: [] }),
+              providerUsed: 'openrouter',
+              modelUsed: 'openrouter/free',
+            });
+        }),
+    );
+
+    setupBackground({
+      cacheStore: localStore,
+      callLlm: deferredCall,
+      retrieveEvidence: async () => new Map(),
+      keepAliveIntervalMs: 15,
+    });
+
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
+    await sendToBackground(
+      {
+        type: 'VIDEO_CHANGED',
+        videoId: 'vid-keepalive',
+        title: 'Long Check',
+        durationSec: 120,
+        hasEnglishCaptions: true,
+        segments: SAMPLE_SEGMENTS,
+      },
+      88,
+    );
+    await sendToBackground({ type: 'START_VERIFICATION', tabId: 88 });
+
+    await new Promise((r) => setTimeout(r, 60));
+    expect(getPlatformInfo.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    releaseLlm();
+    await flushMicrotasks();
+    const callsAfterFinish = getPlatformInfo.mock.calls.length;
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(getPlatformInfo.mock.calls.length).toBe(callsAfterFinish);
+  });
 });
