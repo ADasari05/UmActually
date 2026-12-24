@@ -11,7 +11,7 @@ import type {
 import {
   DEFAULT_BLOCK_DURATION_SEC,
   chunkCaptionSegments,
-  getBlockIndexForTime,
+  findBlockIndexForTime,
   type TranscriptBlock,
 } from '@/lib/youtube/captions';
 import {
@@ -272,7 +272,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
         (cached?.verdicts ?? []).map((v) => [v.id, v]),
       );
 
-      const startBlockIndex = getBlockIndexForTime(currentTimeSec, blockDurationSec);
+      const startBlockIndex = findBlockIndexForTime(blocks, currentTimeSec);
       const job: ActiveJob = {
         videoId,
         title,
@@ -310,7 +310,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
     prioritizeTime(videoId, currentTimeSec) {
       const job = jobs.get(videoId);
       if (!job || job.cancelled) return;
-      const targetIndex = getBlockIndexForTime(currentTimeSec, blockDurationSec);
+      const targetIndex = findBlockIndexForTime(job.blocks, currentTimeSec);
       job.pendingOrder = buildPriorityOrder(job.blocks, targetIndex);
     },
 

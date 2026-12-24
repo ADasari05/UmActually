@@ -65,8 +65,18 @@ describe('OnboardingGate and SettingsView user journeys', () => {
     );
     expect(button).toBeDefined();
 
+    // First click opens the animated step-by-step tutorial screen.
     await act(async () => {
       button?.click();
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('How to set up OpenRouter');
+
+    const proceedBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Go to OpenRouter & Connect'),
+    );
+    await act(async () => {
+      proceedBtn?.click();
       await flushAsync();
     });
 

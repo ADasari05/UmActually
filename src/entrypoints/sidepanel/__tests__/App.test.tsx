@@ -145,7 +145,33 @@ describe('Side Panel App user journeys', () => {
     ]);
   });
 
+  it('prompts to connect a provider even on IDLE non-YouTube tabs when unauthenticated, then shows Open YouTube once connected', async () => {
+    tabStates.set(1, createIdleSnapshot('dark'));
+
+    await act(async () => {
+      root.render(<App />);
+      await flushAsync();
+    });
+
+    expect(container.textContent).toContain('Connect a free AI provider');
+    expect(container.textContent).not.toContain('Open a YouTube video with English captions to begin.');
+
+    await act(async () => {
+      await saveProviderSettings({
+        activeProvider: 'openrouter',
+        openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+      });
+      await flushAsync();
+    });
+
+    expect(container.textContent).toContain('Open a YouTube video with English captions to begin.');
+  });
+
   it('shows exact NO_CAPTIONS message and AUTH_REQUIRED OnboardingGate', async () => {
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
     tabStates.set(1, {
       videoId: 'vid-nocap',
       title: 'Uncaptioned Clip',
@@ -188,6 +214,10 @@ describe('Side Panel App user journeys', () => {
   });
 
   it('shows RATE_LIMITED banner with 1-click Switch Provider while keeping verified claims visible', async () => {
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
     tabStates.set(1, {
       videoId: 'vid-1',
       title: 'Long Video',
@@ -217,6 +247,10 @@ describe('Side Panel App user journeys', () => {
   });
 
   it('ignores STATE_BROADCAST from other tabs and reacts to tabs.onActivated', async () => {
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
     tabStates.set(1, createIdleSnapshot('dark'));
     tabStates.set(2, {
       videoId: 'vid-tab-2',
@@ -267,6 +301,10 @@ describe('Side Panel App user journeys', () => {
   });
 
   it('highlights the claim named by HIGHLIGHT_CLAIM and resets filter to All', async () => {
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
     tabStates.set(1, {
       videoId: 'vid-1',
       title: 'Science Explained',

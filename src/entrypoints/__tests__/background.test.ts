@@ -381,4 +381,17 @@ describe('background router and pipeline integration', () => {
     await sendToBackground({ type: 'CLEAR_LOGS' });
     expect(await sendToBackground<unknown[]>({ type: 'GET_LOGS' })).toEqual([]);
   });
+
+  it('requests video sync from open YouTube watch tabs when SETTINGS_UPDATED runs after SW restart', async () => {
+    vi.spyOn(browser.tabs, 'query').mockImplementation(
+      async () => [{ id: 77 }] as never,
+    );
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
+
+    await sendToBackground({ type: 'SETTINGS_UPDATED' });
+    expect(tabsSendSpy).toHaveBeenCalledWith(77, { type: 'REQUEST_VIDEO_SYNC' });
+  });
 });

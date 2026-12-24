@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import PlayerToast from '@/components/PlayerToast';
 import TimelineMarkers from '@/components/TimelineMarkers';
 import { createLogger } from '@/lib/debug/logger';
-import { isTabMessage, sendRuntimeMessage } from '@/lib/messaging';
+import { isTabMessage, sendRuntimeMessage, type RuntimeMessage } from '@/lib/messaging';
 import type { FactCheckVerdict } from '@/lib/types';
 import {
   YT_BRIDGE_REQUEST_EVENT,
@@ -17,6 +17,7 @@ import {
 import { findActiveVerdictAtTime } from '@/lib/youtube/overlay';
 import {
   createYouTubePlayerController,
+  detectYouTubeTheme,
   isAdPlaying,
   observeYouTubeTheme,
 } from '@/lib/youtube/player';
@@ -260,6 +261,7 @@ export default defineContentScript({
     let currentDurationSec = 0;
     let currentVerdicts: FactCheckVerdict[] = [];
     let toastVerdict: FactCheckVerdict | null = null;
+    let lastVideoPayload: Extract<RuntimeMessage, { type: 'VIDEO_CHANGED' }> | null = null;
     const shownToastIds = new Set<string>();
 
     let markersMount: ShadowMount | null = null;
@@ -361,6 +363,7 @@ export default defineContentScript({
         currentVerdicts = [];
         currentDurationSec = 0;
         toastVerdict = null;
+        lastVideoPayload = null;
         shownToastIds.clear();
         renderOverlays();
 
@@ -392,13 +395,15 @@ export default defineContentScript({
           const track = selectEnglishCaptionTrack(playerResponse);
           if (!track) {
             log.warn('captions_missing', `No English caption track for ${videoId}`, { videoId });
-            await sendRuntimeMessage({
+            const payload: Extract<RuntimeMessage, { type: 'VIDEO_CHANGED' }> = {
               type: 'VIDEO_CHANGED',
               videoId,
               title,
               durationSec,
               hasEnglishCaptions: false,
-            }).catch(() => {});
+            };
+            lastVideoPayload = payload;
+            await sendRuntimeMessage(payload).catch(() => {});
             return;
           }
 
@@ -434,27 +439,31 @@ export default defineContentScript({
               });
             }
 
-            await sendRuntimeMessage({
+            const payload: Extract<RuntimeMessage, { type: 'VIDEO_CHANGED' }> = {
               type: 'VIDEO_CHANGED',
               videoId,
               title,
               durationSec,
               hasEnglishCaptions: segments.length > 0,
               segments,
-            }).catch(() => {});
+            };
+            lastVideoPayload = payload;
+            await sendRuntimeMessage(payload).catch(() => {});
           } catch (err) {
             if (seq !== loadSeq) return;
             log.error('captions_error', 'Unexpected caption extraction error', {
               videoId,
               error: err instanceof Error ? err.message : String(err),
             });
-            await sendRuntimeMessage({
+            const payload: Extract<RuntimeMessage, { type: 'VIDEO_CHANGED' }> = {
               type: 'VIDEO_CHANGED',
               videoId,
               title,
               durationSec,
               hasEnglishCaptions: false,
-            }).catch(() => {});
+            };
+            lastVideoPayload = payload;
+            await sendRuntimeMessage(payload).catch(() => {});
           }
         })();
       },
@@ -465,6 +474,7 @@ export default defineContentScript({
         currentVerdicts = [];
         currentDurationSec = 0;
         toastVerdict = null;
+        lastVideoPayload = null;
         shownToastIds.clear();
         unmountOverlays();
         void sendRuntimeMessage({ type: 'VIDEO_CLEARED' }).catch(() => {});
@@ -506,7 +516,14 @@ export default defineContentScript({
     const onTabMessage = (message: unknown): boolean => {
       if (!isTabMessage(message)) return false;
       const activeVideoId = controller.getCurrentVideoId();
-      if (message.type === 'SEEK_COMMAND' && message.videoId === activeVideoId) {
+      if (message.type === 'REQUEST_VIDEO_SYNC') {
+        void sendRuntimeMessage({ type: 'THEME_CHANGED', theme: detectYouTubeTheme() }).catch(
+          () => {},
+        );
+        if (lastVideoPayload && lastVideoPayload.videoId === activeVideoId) {
+          void sendRuntimeMessage(lastVideoPayload).catch(() => {});
+        }
+      } else if (message.type === 'SEEK_COMMAND' && message.videoId === activeVideoId) {
         controller.seekTo(message.timeSec);
       } else if (message.type === 'VERDICTS_UPDATE' && message.videoId === activeVideoId) {
         log.info('verdicts_received', `Received ${message.verdicts.length} verdicts`, {

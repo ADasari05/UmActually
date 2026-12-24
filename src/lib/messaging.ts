@@ -96,6 +96,9 @@ export type TabMessage =
       type: 'SEEK_COMMAND';
       videoId: string;
       timeSec: number;
+    }
+  | {
+      type: 'REQUEST_VIDEO_SYNC';
     };
 
 export type PuterChatResult =
@@ -148,6 +151,7 @@ const TAB_MESSAGE_TYPES: ReadonlySet<string> = new Set<TabMessage['type']>([
   'VERDICTS_UPDATE',
   'STATUS_UPDATE',
   'SEEK_COMMAND',
+  'REQUEST_VIDEO_SYNC',
 ]);
 
 function hasMessageType(value: unknown, allowed: ReadonlySet<string>): boolean {

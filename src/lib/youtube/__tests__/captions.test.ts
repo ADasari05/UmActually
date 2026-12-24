@@ -5,6 +5,7 @@ import {
   extractPlayerResponseFromHtml,
   fetchCaptionSegments,
   fetchWatchPagePlayerResponse,
+  findBlockIndexForTime,
   formatTimestamp,
   getBlockIndexForTime,
   parseJson3Captions,
@@ -178,6 +179,24 @@ describe('YouTube captions utilities', () => {
 
     const failFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('err', { status: 404 }));
     expect(await fetchWatchPagePlayerResponse('missing', failFetch)).toBeNull();
+  });
+
+  it('subdivides dense transcript windows exceeding maxBlockChars and finds active block by time', () => {
+    const dense = Array.from({ length: 10 }, (_, idx) => ({
+      startSec: idx * 20,
+      durationSec: 10,
+      text: 'Word '.repeat(30).trim(),
+    }));
+
+    const blocks = chunkCaptionSegments(dense, 900, 500);
+    expect(blocks.length).toBeGreaterThan(2);
+    expect(blocks.every((b, idx) => b.blockIndex === idx)).toBe(true);
+    expect(blocks.every((b) => b.formattedText.length <= 500)).toBe(true);
+
+    const targetBlock = blocks[1]!;
+    expect(findBlockIndexForTime(blocks, targetBlock.startSec + 1)).toBe(targetBlock.blockIndex);
+    expect(findBlockIndexForTime(blocks, 9999)).toBe(blocks[blocks.length - 1]!.blockIndex);
+    expect(findBlockIndexForTime([], 50)).toBe(0);
   });
 
   it('parses YouTube transcript timestamp labels into seconds', () => {

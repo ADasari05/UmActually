@@ -38,6 +38,7 @@ const PROVIDER_SHORT_LABELS: Record<ProviderId, string> = {
 export default function App() {
   const [snapshot, setSnapshot] = useState<VideoStateSnapshot>(() => createIdleSnapshot());
   const [activeProvider, setActiveProvider] = useState<ProviderId | null>(null);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [activeView, setActiveView] = useState<ActiveView>('feed');
   const [errorLogCount, setErrorLogCount] = useState(0);
   const [filter, setFilter] = useState<FilterId>('all');
@@ -92,10 +93,14 @@ export default function App() {
   useEffect(() => {
     let active = true;
     void getProviderSettings().then((s) => {
-      if (active) setActiveProvider(s.activeProvider);
+      if (active) {
+        setActiveProvider(s.activeProvider);
+        setSettingsLoaded(true);
+      }
     });
     const unsubscribe = onSettingsChanged((s) => {
       setActiveProvider(s.activeProvider);
+      setSettingsLoaded(true);
     });
     return () => {
       active = false;
@@ -311,6 +316,10 @@ export default function App() {
           onClose={() => setActiveView('feed')}
         />
       );
+    }
+
+    if (settingsLoaded && !activeProvider) {
+      return <OnboardingGate onConnected={() => setActiveView('feed')} />;
     }
 
     switch (snapshot.status.state) {

@@ -2,6 +2,7 @@ import type { CaptionSegment } from '@/lib/types';
 
 export const NO_CAPTIONS_MESSAGE = 'live transcriptless fact checking coming soon!' as const;
 export const DEFAULT_BLOCK_DURATION_SEC = 900;
+export const DEFAULT_MAX_BLOCK_CHARS = 10_000;
 
 export const YT_BRIDGE_REQUEST_EVENT = 'umactually:get-player-response';
 export const YT_BRIDGE_RESPONSE_EVENT = 'umactually:player-response';
@@ -263,45 +264,99 @@ export function getBlockIndexForTime(
   return Math.floor(Math.max(0, timeSec) / blockDurationSec);
 }
 
+export function findBlockIndexForTime(blocks: TranscriptBlock[], timeSec: number): number {
+  if (blocks.length === 0) return 0;
+  const safeTime = Math.max(0, timeSec);
+  for (const block of blocks) {
+    if (safeTime >= block.startSec && safeTime <= block.endSec) {
+      return block.blockIndex;
+    }
+  }
+  for (const block of blocks) {
+    if (block.startSec >= safeTime) {
+      return block.blockIndex;
+    }
+  }
+  return blocks[blocks.length - 1]!.blockIndex;
+}
+
+function buildTranscriptBlock(blockIndex: number, blockSegments: CaptionSegment[]): TranscriptBlock {
+  const first = blockSegments[0]!;
+  let endSec = first.startSec + first.durationSec;
+  for (const seg of blockSegments) {
+    const segEnd = seg.startSec + seg.durationSec;
+    if (segEnd > endSec) endSec = segEnd;
+  }
+
+  return {
+    blockIndex,
+    startSec: first.startSec,
+    endSec,
+    segments: blockSegments,
+    formattedText: blockSegments
+      .map((seg) => `[${formatTimestamp(seg.startSec)}] ${seg.text}`)
+      .join('\n'),
+  };
+}
+
 export function chunkCaptionSegments(
   segments: CaptionSegment[],
   blockDurationSec: number = DEFAULT_BLOCK_DURATION_SEC,
+  maxBlockChars: number = DEFAULT_MAX_BLOCK_CHARS,
 ): TranscriptBlock[] {
   if (segments.length === 0) return [];
 
   const sorted = [...segments].sort((a, b) => a.startSec - b.startSec);
-  const byBlock = new Map<number, CaptionSegment[]>();
+  const byTimeWindow = new Map<number, CaptionSegment[]>();
 
   for (const seg of sorted) {
     const index = getBlockIndexForTime(seg.startSec, blockDurationSec);
-    const list = byBlock.get(index);
+    const list = byTimeWindow.get(index);
     if (list) {
       list.push(seg);
     } else {
-      byBlock.set(index, [seg]);
+      byTimeWindow.set(index, [seg]);
     }
   }
 
-  return Array.from(byBlock.entries())
-    .sort(([a], [b]) => a - b)
-    .map(([blockIndex, blockSegments]) => {
-      const first = blockSegments[0]!;
-      let endSec = first.startSec + first.durationSec;
-      for (const seg of blockSegments) {
-        const segEnd = seg.startSec + seg.durationSec;
-        if (segEnd > endSec) endSec = segEnd;
-      }
+  const orderedWindows = Array.from(byTimeWindow.entries()).sort(([a], [b]) => a - b);
+  const blocks: TranscriptBlock[] = [];
 
-      return {
-        blockIndex,
-        startSec: first.startSec,
-        endSec,
-        segments: blockSegments,
-        formattedText: blockSegments
-          .map((seg) => `[${formatTimestamp(seg.startSec)}] ${seg.text}`)
-          .join('\n'),
-      };
-    });
+  for (const [windowIndex, windowSegments] of orderedWindows) {
+    const lineLengths = windowSegments.map(
+      (seg) => `[${formatTimestamp(seg.startSec)}] ${seg.text}`.length,
+    );
+    const totalChars = lineLengths.reduce((sum, len) => sum + len + 1, 0);
+
+    // Preserve sparse time-window indices when everything fits within the char budget.
+    if (totalChars <= maxBlockChars || orderedWindows.length === 1 && totalChars <= maxBlockChars) {
+      blocks.push(buildTranscriptBlock(windowIndex, windowSegments));
+      continue;
+    }
+
+    let currentSlice: CaptionSegment[] = [];
+    let currentChars = 0;
+    for (let i = 0; i < windowSegments.length; i += 1) {
+      const seg = windowSegments[i]!;
+      const segChars = lineLengths[i]! + 1;
+      if (currentSlice.length > 0 && currentChars + segChars > maxBlockChars) {
+        blocks.push(buildTranscriptBlock(blocks.length, currentSlice));
+        currentSlice = [];
+        currentChars = 0;
+      }
+      currentSlice.push(seg);
+      currentChars += segChars;
+    }
+    if (currentSlice.length > 0) {
+      blocks.push(buildTranscriptBlock(blocks.length, currentSlice));
+    }
+  }
+
+  // Re-index sequentially only if splitting actually introduced extra blocks.
+  const wasSplit = blocks.length > orderedWindows.length;
+  return wasSplit
+    ? blocks.map((block, index) => ({ ...block, blockIndex: index }))
+    : blocks;
 }
 
 export async function fetchCaptionSegments(

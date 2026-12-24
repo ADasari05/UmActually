@@ -60,6 +60,7 @@ describe('messaging', () => {
       true,
     );
     expect(isTabMessage({ type: 'SEEK_COMMAND', videoId: 'abc', timeSec: 42 })).toBe(true);
+    expect(isTabMessage({ type: 'REQUEST_VIDEO_SYNC' })).toBe(true);
 
     expect(isTabMessage(null)).toBe(false);
     expect(isTabMessage({})).toBe(false);
