@@ -93,7 +93,7 @@ export async function fetchGdeltEvidence(
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5_000);
+    const timer = setTimeout(() => controller.abort(), 2_500);
     let response: Response;
     try {
       response = await fetchImpl(url.toString(), { signal: controller.signal });

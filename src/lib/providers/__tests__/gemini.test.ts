@@ -45,10 +45,11 @@ describe('Google AI Studio Gemini client', () => {
     expect(String(url)).toContain('/models/gemini-3.5-flash-lite:generateContent');
     expect(String(url)).not.toContain('AIza-good');
     const body = JSON.parse(String(init?.body)) as {
-      generationConfig: { responseMimeType: string };
+      generationConfig: { responseMimeType: string; maxOutputTokens: number };
       system_instruction: { parts: Array<{ text: string }> };
     };
     expect(body.generationConfig.responseMimeType).toBe('application/json');
+    expect(body.generationConfig.maxOutputTokens).toBe(4096);
     expect(body.system_instruction.parts[0]?.text).toBe('System rules');
 
     const rateFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('quota', { status: 429 }));
@@ -60,5 +61,82 @@ describe('Google AI Studio Gemini client', () => {
     await expect(
       callGeminiChat('AIza-bad', { systemPrompt: 's', userPrompt: 'u' }, authFetch),
     ).rejects.toMatchObject({ provider: 'gemini', code: 'AUTH_ERROR', status: 403 });
+  });
+
+  it('enables Google Search grounding, extracts valid groundingSources, falls back on 400, and times out cleanly', async () => {
+    const groundedFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: { parts: [{ text: '{"verdicts":[]}' }] },
+              groundingMetadata: {
+                groundingChunks: [
+                  { web: { uri: 'https://www.reuters.com/trade-truce', title: 'Reuters' } },
+                  { web: { uri: 'javascript:alert(1)', title: 'Bad Scheme' } },
+                  { web: { uri: 'https://www.reuters.com/trade-truce', title: 'Duplicate' } },
+                ],
+              },
+            },
+          ],
+        }),
+      ),
+    );
+
+    const groundedRes = await callGeminiChat(
+      'AIza-good',
+      { systemPrompt: 'sys', userPrompt: 'usr', enableWebSearch: true },
+      groundedFetch,
+    );
+    const sentBody = JSON.parse(String(groundedFetch.mock.calls[0]?.[1]?.body)) as {
+      tools?: unknown;
+      generationConfig: Record<string, unknown>;
+    };
+    expect(sentBody.tools).toEqual([{ google_search: {} }]);
+    expect('responseMimeType' in sentBody.generationConfig).toBe(false);
+    expect(groundedRes.groundingSources).toEqual([
+      {
+        title: 'Reuters',
+        publisher: 'Reuters',
+        url: 'https://www.reuters.com/trade-truce',
+      },
+    ]);
+
+    // Falls back to JSON mode without tools if model rejects google_search tool.
+    const fallbackFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('google_search tool not supported', { status: 400 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }],
+          }),
+        ),
+      );
+    const fallbackRes = await callGeminiChat(
+      'AIza-good',
+      { systemPrompt: 'sys', userPrompt: 'usr', enableWebSearch: true },
+      fallbackFetch,
+    );
+    expect(fallbackRes.text).toBe('{"verdicts":[]}');
+    const secondBody = JSON.parse(String(fallbackFetch.mock.calls[1]?.[1]?.body)) as {
+      tools?: unknown;
+      generationConfig: { responseMimeType?: string };
+    };
+    expect('tools' in secondBody).toBe(false);
+    expect(secondBody.generationConfig.responseMimeType).toBe('application/json');
+
+    // Aborts hung requests on timeout.
+    const hungFetch = vi.fn<typeof fetch>().mockImplementation(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        }),
+    );
+    await expect(
+      callGeminiChat('AIza-good', { systemPrompt: 's', userPrompt: 'u' }, hungFetch, 20),
+    ).rejects.toMatchObject({ provider: 'gemini', code: 'UNAVAILABLE' });
   });
 });

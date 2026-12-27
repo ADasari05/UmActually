@@ -277,7 +277,65 @@ export default function SettingsView({
           Active AI Provider (manual switching only)
         </legend>
 
-        {/* OpenRouter */}
+        {/* Google AI Studio (Primary) */}
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
+              <input
+                type="radio"
+                name="active-provider"
+                checked={settings.activeProvider === 'gemini'}
+                disabled={!isProviderConfigured(settings, 'gemini')}
+                onChange={() => void handleSelectActive('gemini')}
+              />
+              Google AI Studio (Recommended)
+            </label>
+            {isProviderConfigured(settings, 'gemini') ? (
+              <button
+                type="button"
+                onClick={() => void handleDisconnect('gemini')}
+                className="min-h-8 rounded-md px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+              >
+                Disconnect
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setTutorialProvider('gemini');
+                }}
+                className="min-h-8 rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
+              >
+                Connect
+              </button>
+            )}
+          </div>
+          <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+            Includes free live Google Search grounding (5,000 queries/month).
+          </p>
+          {isProviderConfigured(settings, 'gemini') && (
+            <div className="mt-2 space-y-1">
+              <label className="block text-xs text-zinc-600 dark:text-zinc-400" htmlFor="gm-model">
+                Model
+              </label>
+              <input
+                id="gm-model"
+                list="gemini-models"
+                value={settings.gemini?.model ?? DEFAULT_MODELS.gemini}
+                onChange={(e) => void handleModelChange('gemini', e.target.value)}
+                className="w-full rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+              <datalist id="gemini-models">
+                {GEMINI_PRESET_MODELS.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </div>
+          )}
+        </div>
+
+        {/* OpenRouter (Optional) */}
         <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
@@ -288,13 +346,13 @@ export default function SettingsView({
                 disabled={!isProviderConfigured(settings, 'openrouter')}
                 onChange={() => void handleSelectActive('openrouter')}
               />
-              OpenRouter
+              OpenRouter (Optional)
             </label>
             {isProviderConfigured(settings, 'openrouter') ? (
               <button
                 type="button"
                 onClick={() => void handleDisconnect('openrouter')}
-                className="text-xs text-red-700 hover:underline dark:text-red-400"
+                className="min-h-8 rounded-md px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
               >
                 Disconnect
               </button>
@@ -305,7 +363,7 @@ export default function SettingsView({
                   setErrorMessage(null);
                   setTutorialProvider('openrouter');
                 }}
-                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
+                className="min-h-8 rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 Connect
               </button>
@@ -337,62 +395,7 @@ export default function SettingsView({
           )}
         </div>
 
-        {/* Google AI Studio */}
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
-          <div className="flex items-center justify-between gap-2">
-            <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
-              <input
-                type="radio"
-                name="active-provider"
-                checked={settings.activeProvider === 'gemini'}
-                disabled={!isProviderConfigured(settings, 'gemini')}
-                onChange={() => void handleSelectActive('gemini')}
-              />
-              Google AI Studio (BYOK)
-            </label>
-            {isProviderConfigured(settings, 'gemini') ? (
-              <button
-                type="button"
-                onClick={() => void handleDisconnect('gemini')}
-                className="text-xs text-red-700 hover:underline dark:text-red-400"
-              >
-                Disconnect
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setErrorMessage(null);
-                  setTutorialProvider('gemini');
-                }}
-                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
-              >
-                Connect
-              </button>
-            )}
-          </div>
-          {isProviderConfigured(settings, 'gemini') && (
-            <div className="mt-2 space-y-1">
-              <label className="block text-xs text-zinc-600 dark:text-zinc-400" htmlFor="gm-model">
-                Model
-              </label>
-              <input
-                id="gm-model"
-                list="gemini-models"
-                value={settings.gemini?.model ?? DEFAULT_MODELS.gemini}
-                onChange={(e) => void handleModelChange('gemini', e.target.value)}
-                className="w-full rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-              <datalist id="gemini-models">
-                {GEMINI_PRESET_MODELS.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </div>
-          )}
-        </div>
-
-        {/* Puter.js */}
+        {/* Puter.js (Optional) */}
         <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
@@ -403,13 +406,13 @@ export default function SettingsView({
                 disabled={!isProviderConfigured(settings, 'puter')}
                 onChange={() => void handleSelectActive('puter')}
               />
-              Puter.js
+              Puter.js (Optional)
             </label>
             {isProviderConfigured(settings, 'puter') ? (
               <button
                 type="button"
                 onClick={() => void handleDisconnect('puter')}
-                className="text-xs text-red-700 hover:underline dark:text-red-400"
+                className="min-h-8 rounded-md px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
               >
                 Disconnect
               </button>
@@ -420,7 +423,7 @@ export default function SettingsView({
                   setErrorMessage(null);
                   setTutorialProvider('puter');
                 }}
-                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
+                className="min-h-8 rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 Connect
               </button>

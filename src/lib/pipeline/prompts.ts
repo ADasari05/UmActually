@@ -1,3 +1,4 @@
+import type { GroundingSource } from '@/lib/providers/types';
 import type {
   ClaimCategory,
   EvidenceSnippet,
@@ -187,13 +188,15 @@ export function buildStageBPrompt(
 ): { systemPrompt: string; userPrompt: string } {
   const systemPrompt = [
     'You are a careful, impartial fact-checker.',
-    'Evaluate EACH claim using ONLY the provided evidence snippets for that claim:',
-    '- "true": corroborating reputable news reports/headlines or encyclopedia excerpts directly support the core factual claim.',
-    '- "false": provided evidence directly contradicts the claim.',
-    '- "misleading": provided evidence shows the claim mixes a real fact with an exaggerated number, missing crucial context, or distorted framing.',
-    '- "unverified": ONLY when the provided evidence does not address the claim or is genuinely inconclusive or conflicting.',
+    'Evaluate EACH claim using the provided live evidence snippets (and live web search if available), PLUS reliable established factual knowledge:',
+    '- Prioritize retrieved live snippets and live web search for recent events, current officeholders, and specific numbers.',
+    '- For well-established historical, scientific, legal, or pre-cutoff facts, you may use your reliable general knowledge even if snippets are incomplete.',
+    '- "true": live evidence or reliable established knowledge directly supports the core factual claim.',
+    '- "false": live evidence or reliable established knowledge directly contradicts the claim.',
+    '- "misleading": provided evidence or established facts show the claim mixes a real fact with an exaggerated number, missing crucial context, or distorted framing.',
+    '- "unverified": ONLY for recent/post-cutoff statistics or obscure claims where neither live evidence nor reliable knowledge can confirm or refute it.',
     'Keep each explanation concise (1-2 neutral sentences).',
-    'Always cite verbatim URLs from that claim\'s evidence array in sourceUrls whenever evidence supports a "true", "false", or "misleading" verdict.',
+    'Cite verbatim URLs from that claim\'s evidence array in sourceUrls whenever retrieved snippets support the verdict (use [] if relying solely on established knowledge with no matching snippet).',
     'Return strict JSON with shape: {"verdicts":[{"id":string,"verdict":"true"|"false"|"misleading"|"unverified","explanation":string,"sourceUrls":string[]}]}',
   ].join('\n');
 
@@ -218,12 +221,79 @@ export function buildStageBPrompt(
   return { systemPrompt, userPrompt };
 }
 
+const GROUNDING_STOP_WORDS: ReadonlySet<string> = new Set([
+  'the',
+  'and',
+  'for',
+  'that',
+  'with',
+  'this',
+  'from',
+  'have',
+  'has',
+  'had',
+  'were',
+  'was',
+  'are',
+  'been',
+  'will',
+  'would',
+  'about',
+  'into',
+  'more',
+  'than',
+  'they',
+  'their',
+  'said',
+  'says',
+  'not',
+  'but',
+  'its',
+]);
+
+function matchGroundingSourcesForClaim(
+  claimText: string,
+  groundingSources: GroundingSource[],
+  isSingleClaim: boolean,
+): GroundingSource[] {
+  if (groundingSources.length === 0) return [];
+  if (isSingleClaim) return groundingSources.slice(0, 2);
+
+  const tokens = Array.from(
+    new Set(
+      claimText
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 3 && !GROUNDING_STOP_WORDS.has(t)),
+    ),
+  );
+  if (tokens.length === 0) return [];
+
+  const scored: Array<{ score: number; source: GroundingSource }> = [];
+  for (const source of groundingSources) {
+    const haystack = `${source.title} ${source.url}`.toLowerCase();
+    let score = 0;
+    for (const token of tokens) {
+      if (haystack.includes(token)) score += 1;
+    }
+    if (score >= 1) {
+      scored.push({ score, source });
+    }
+  }
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 2)
+    .map((entry) => entry.source);
+}
+
 export function parseStageBResponse(
   rawText: string,
   context: {
     videoId: string;
     claims: ExtractedClaim[];
     evidenceByClaimId: Map<string, EvidenceSnippet[]>;
+    groundingSources?: GroundingSource[];
     providerUsed: ProviderId;
     modelUsed: string;
     checkedAt?: number;
@@ -258,9 +328,16 @@ export function parseStageBResponse(
         ? rec.explanation.trim()
         : 'Insufficient evidence retrieved to verify this claim.';
 
-    // Strictly whitelist source URLs against the retrieved evidence snippets.
+    // Strictly whitelist source URLs against retrieved evidence snippets or live grounding sources.
     const allowedSnippets = context.evidenceByClaimId.get(id) ?? [];
-    const snippetByUrl = new Map(allowedSnippets.map((s) => [s.url, s]));
+    const allowedByUrl = new Map<string, GroundingSource>(
+      allowedSnippets.map((s) => [s.url, { title: s.title, publisher: s.publisher, url: s.url }]),
+    );
+    for (const source of context.groundingSources ?? []) {
+      if (!allowedByUrl.has(source.url)) {
+        allowedByUrl.set(source.url, source);
+      }
+    }
 
     const requestedUrls = Array.isArray(rec.sourceUrls)
       ? rec.sourceUrls.filter((u): u is string => typeof u === 'string')
@@ -269,7 +346,7 @@ export function parseStageBResponse(
     const sources: FactCheckVerdict['sources'] = [];
     const seen = new Set<string>();
     for (const url of requestedUrls) {
-      const matched = snippetByUrl.get(url);
+      const matched = allowedByUrl.get(url);
       if (!matched || seen.has(matched.url)) continue;
       seen.add(matched.url);
       sources.push({
@@ -277,6 +354,28 @@ export function parseStageBResponse(
         publisher: matched.publisher,
         url: matched.url,
       });
+    }
+
+    if (
+      verdict !== 'unverified' &&
+      sources.length === 0 &&
+      context.groundingSources &&
+      context.groundingSources.length > 0
+    ) {
+      const matchedGrounding = matchGroundingSourcesForClaim(
+        claim.claimText,
+        context.groundingSources,
+        context.claims.length === 1,
+      );
+      for (const source of matchedGrounding) {
+        if (seen.has(source.url)) continue;
+        seen.add(source.url);
+        sources.push({
+          title: source.title,
+          publisher: source.publisher,
+          url: source.url,
+        });
+      }
     }
 
     verdictsById.set(id, {

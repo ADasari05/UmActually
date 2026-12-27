@@ -105,8 +105,9 @@ describe('OnboardingGate and SettingsView user journeys', () => {
     });
 
     const toggle = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Use Google AI Studio API Key'),
+      b.textContent?.includes('Set up Google AI Studio'),
     );
+    expect(container.querySelector('button')?.textContent).toContain('Google AI Studio');
     await act(async () => {
       toggle?.click();
       await flushAsync();
@@ -167,10 +168,10 @@ describe('OnboardingGate and SettingsView user journeys', () => {
 
     expect(container.textContent).toContain('45 / 50 remaining');
 
-    // Manually switch to Gemini.
+    // Google AI Studio is now the primary (first) radio and OpenRouter is second.
     const radios = container.querySelectorAll('input[type="radio"]');
     await act(async () => {
-      (radios[1] as HTMLInputElement).click();
+      (radios[0] as HTMLInputElement).click();
       await flushAsync();
     });
     expect((await getProviderSettings()).activeProvider).toBe('gemini');
@@ -178,7 +179,7 @@ describe('OnboardingGate and SettingsView user journeys', () => {
     // Disconnect active provider (Gemini) -> activeProvider becomes null (no silent failover).
     const geminiDisconnect = Array.from(container.querySelectorAll('button')).filter(
       (b) => b.textContent === 'Disconnect',
-    )[1];
+    )[0];
     await act(async () => {
       geminiDisconnect?.click();
       await flushAsync();
