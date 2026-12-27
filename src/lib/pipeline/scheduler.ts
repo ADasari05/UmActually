@@ -182,22 +182,42 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
       for (let i = 0; i < claims.length; i += STAGE_B_BATCH_SIZE) {
         const batch = claims.slice(i, i + STAGE_B_BATCH_SIZE);
         const stageBPrompt = buildStageBPrompt(batch, evidenceMap, job.title);
-        const stageBRes = await deps.callLlm({ ...stageBPrompt, enableWebSearch: true });
+        let stageBRes = await deps.callLlm({ ...stageBPrompt, enableWebSearch: true });
         if (job.cancelled) return;
+
+        let batchVerdicts: FactCheckVerdict[];
+        try {
+          batchVerdicts = parseStageBResponse(stageBRes.text, {
+            videoId: job.videoId,
+            claims: batch,
+            evidenceByClaimId: evidenceMap,
+            groundingSources: stageBRes.groundingSources,
+            providerUsed: stageBRes.providerUsed,
+            modelUsed: stageBRes.modelUsed,
+          });
+        } catch {
+          // Grounded responses omit responseMimeType and may return prose; retry once in strict JSON mode.
+          log.warn('stage_b_json_retry', 'Grounded Stage B returned non-JSON; retrying in strict JSON mode', {
+            videoId: job.videoId,
+            blockIndex: block.blockIndex,
+            rawPreview: stageBRes.text.slice(0, 240),
+          });
+          stageBRes = await deps.callLlm({ ...stageBPrompt, enableWebSearch: false });
+          if (job.cancelled) return;
+          batchVerdicts = parseStageBResponse(stageBRes.text, {
+            videoId: job.videoId,
+            claims: batch,
+            evidenceByClaimId: evidenceMap,
+            groundingSources: stageBRes.groundingSources,
+            providerUsed: stageBRes.providerUsed,
+            modelUsed: stageBRes.modelUsed,
+          });
+        }
 
         batchCount += 1;
         groundingSourceCount += stageBRes.groundingSources?.length ?? 0;
         lastProvider = stageBRes.providerUsed;
         lastModel = stageBRes.modelUsed;
-
-        const batchVerdicts = parseStageBResponse(stageBRes.text, {
-          videoId: job.videoId,
-          claims: batch,
-          evidenceByClaimId: evidenceMap,
-          groundingSources: stageBRes.groundingSources,
-          providerUsed: stageBRes.providerUsed,
-          modelUsed: stageBRes.modelUsed,
-        });
         newVerdicts.push(...batchVerdicts);
         for (const v of batchVerdicts) job.verdictsById.set(v.id, v);
 
