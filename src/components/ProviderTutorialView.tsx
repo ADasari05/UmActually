@@ -31,7 +31,7 @@ interface ProviderTutorialConfig {
 export const PROVIDER_TUTORIALS: Record<ProviderId, ProviderTutorialConfig> = {
   gemini: {
     name: 'Google AI Studio',
-    tagline: 'Free with your Google account · Includes live Google Search · ~1 min',
+    tagline: 'Free with your Google account · Fast & generous daily limit · ~1 min',
     ctaLabel: 'Open Google AI Studio',
     busyLabel: 'Checking your key…',
     accountUrl: 'https://aistudio.google.com/app/apikey',

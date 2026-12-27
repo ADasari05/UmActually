@@ -1,7 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
-import { callGeminiChat, validateGeminiApiKey } from '@/lib/providers/gemini';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  callGeminiChat,
+  resetGeminiGroundingCacheForTests,
+  validateGeminiApiKey,
+} from '@/lib/providers/gemini';
 
 describe('Google AI Studio Gemini client', () => {
+  beforeEach(() => {
+    resetGeminiGroundingCacheForTests();
+  });
   it('validates blank, accepted, and rejected API keys without exposing keys in the URL', async () => {
     expect(await validateGeminiApiKey('   ')).toEqual({
       ok: false,
@@ -138,5 +145,75 @@ describe('Google AI Studio Gemini client', () => {
     await expect(
       callGeminiChat('AIza-good', { systemPrompt: 's', userPrompt: 'u' }, hungFetch, 20),
     ).rejects.toMatchObject({ provider: 'gemini', code: 'UNAVAILABLE' });
+  });
+
+  it('falls back to JSON mode when google_search returns 429 and remembers the blocked key, while surfacing clean JSON errors', async () => {
+    const quotaThenOk = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: 'You exceeded your current quota, please check your plan and billing details.',
+            },
+          }),
+          { status: 429 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }],
+          }),
+        ),
+      );
+
+    const first = await callGeminiChat(
+      'AIza-free-tier',
+      { systemPrompt: 's', userPrompt: 'u', enableWebSearch: true },
+      quotaThenOk,
+    );
+    expect(first.text).toBe('{"verdicts":[]}');
+    const retryBody = JSON.parse(String(quotaThenOk.mock.calls[1]?.[1]?.body)) as {
+      tools?: unknown;
+      generationConfig: { responseMimeType?: string };
+    };
+    expect('tools' in retryBody).toBe(false);
+    expect(retryBody.generationConfig.responseMimeType).toBe('application/json');
+
+    // Subsequent Stage B call for the same key skips google_search immediately (1 fetch, no 429).
+    await callGeminiChat(
+      'AIza-free-tier',
+      { systemPrompt: 's', userPrompt: 'u2', enableWebSearch: true },
+      quotaThenOk,
+    );
+    expect(quotaThenOk).toHaveBeenCalledTimes(3);
+    const thirdBody = JSON.parse(String(quotaThenOk.mock.calls[2]?.[1]?.body)) as {
+      tools?: unknown;
+    };
+    expect('tools' in thirdBody).toBe(false);
+
+    // Genuine 429 without grounding throws RATE_LIMITED with clean parsed message.
+    const real429 = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: { code: 429, message: 'Rate limit exceeded.' } }),
+        { status: 429 },
+      ),
+    );
+    await expect(
+      callGeminiChat('AIza-free-tier', { systemPrompt: 's', userPrompt: 'u' }, real429),
+    ).rejects.toMatchObject({
+      provider: 'gemini',
+      code: 'RATE_LIMITED',
+      message: 'Rate limit exceeded.',
+    });
   });
 });
