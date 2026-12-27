@@ -52,6 +52,8 @@ interface ActiveJob {
   completedBlocks: Set<number>;
   pendingOrder: number[];
   verdictsById: Map<string, FactCheckVerdict>;
+  cachedVerdictCount: number;
+  extractedByBlock: Map<number, number>;
   cancelled: boolean;
   running: boolean;
   paused: boolean;
@@ -89,6 +91,26 @@ function computeCheckedUpToSec(job: ActiveJob): number {
     if (block && block.endSec > maxEnd) maxEnd = block.endSec;
   }
   return maxEnd;
+}
+
+function buildProgressFields(job: ActiveJob): {
+  extractedClaims: number;
+  checkedClaims: number;
+  completedBlocks: number;
+  totalBlocks: number;
+} {
+  let newlyExtracted = 0;
+  for (const count of job.extractedByBlock.values()) {
+    newlyExtracted += count;
+  }
+  const checkedClaims = job.verdictsById.size;
+  const extractedClaims = Math.max(checkedClaims, job.cachedVerdictCount + newlyExtracted);
+  return {
+    extractedClaims,
+    checkedClaims,
+    completedBlocks: job.completedBlocks.size,
+    totalBlocks: job.blocks.length,
+  };
 }
 
 export function createVerificationScheduler(deps: SchedulerDeps): VerificationScheduler {
@@ -137,6 +159,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
       if (job.cancelled) return;
 
       const claims = parseStageAResponse(stageARes.text, block);
+      job.extractedByBlock.set(block.blockIndex, claims.length);
       log.info('stage_a_done', `Extracted ${claims.length} claims`, {
         videoId: job.videoId,
         blockIndex: block.blockIndex,
@@ -146,13 +169,20 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
         model: stageARes.modelUsed,
         durationMs: Date.now() - stageAStart,
       });
-
       if (claims.length === 0) {
         const updated = await deps.saveBlockVerdicts(job.videoId, block.blockIndex, []);
         for (const v of updated.verdicts) job.verdictsById.set(v.id, v);
         job.completedBlocks.add(block.blockIndex);
         return;
       }
+
+      // Surface extracted claim count immediately before retrieval/Stage B finish.
+      emit(job, {
+        state: 'PROCESSING',
+        checkedUpToSec: computeCheckedUpToSec(job),
+        totalDurationSec: job.durationSec,
+        ...buildProgressFields(job),
+      });
 
       const evStart = Date.now();
       const evidenceMap = await deps.retrieveEvidence(claims);
@@ -226,6 +256,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
             state: 'PROCESSING',
             checkedUpToSec: computeCheckedUpToSec(job),
             totalDurationSec: job.durationSec,
+            ...buildProgressFields(job),
           });
         }
       }
@@ -271,6 +302,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
             state: 'READY',
             checkedUpToSec: job.durationSec || computeCheckedUpToSec(job),
             totalDurationSec: job.durationSec,
+            ...buildProgressFields(job),
           });
           return;
         }
@@ -285,6 +317,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
           state: 'PROCESSING',
           checkedUpToSec: computeCheckedUpToSec(job),
           totalDurationSec: job.durationSec,
+          ...buildProgressFields(job),
         });
 
         try {
@@ -294,6 +327,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
               state: 'PROCESSING',
               checkedUpToSec: computeCheckedUpToSec(job),
               totalDurationSec: job.durationSec,
+              ...buildProgressFields(job),
             });
           }
         } catch (err) {
@@ -358,6 +392,8 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
         completedBlocks,
         pendingOrder: buildPriorityOrder(blocks, startBlockIndex),
         verdictsById,
+        cachedVerdictCount: verdictsById.size,
+        extractedByBlock: new Map(),
         cancelled: false,
         running: false,
         paused: false,
@@ -376,6 +412,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
           state: 'READY',
           checkedUpToSec: durationSec || computeCheckedUpToSec(job),
           totalDurationSec: durationSec,
+          ...buildProgressFields(job),
         });
         return;
       }

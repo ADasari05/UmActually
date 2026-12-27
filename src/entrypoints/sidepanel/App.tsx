@@ -3,6 +3,7 @@ import ClaimCard from '@/components/ClaimCard';
 import DevLogsView from '@/components/DevLogsView';
 import OnboardingGate from '@/components/OnboardingGate';
 import SettingsView from '@/components/SettingsView';
+import VerificationProgress from '@/components/VerificationProgress';
 import { createLogger, getStoredLogs, onLogsChanged } from '@/lib/debug/logger';
 import { isRuntimeMessage, sendRuntimeMessage } from '@/lib/messaging';
 import { runPuterChat } from '@/lib/providers/puter';
@@ -560,6 +561,12 @@ export default function App() {
               </span>
               {progressText && <span className="truncate">{progressText}</span>}
             </div>
+            {activeView === 'feed' && (
+              <VerificationProgress
+                status={snapshot.status}
+                verdictCount={snapshot.verdicts.length}
+              />
+            )}
           </div>
         ) : (
           <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">

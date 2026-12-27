@@ -285,11 +285,31 @@ describe('Verification scheduler user journeys', () => {
     expect(stageBWebSearchFlags).toEqual([true, true]);
 
     const finalUpdate = updates[updates.length - 1];
-    expect(finalUpdate?.status.state).toBe('READY');
+    expect(finalUpdate?.status).toMatchObject({
+      state: 'READY',
+      extractedClaims: 14,
+      checkedClaims: 14,
+      completedBlocks: 1,
+      totalBlocks: 1,
+    });
     expect(finalUpdate?.verdicts).toHaveLength(14);
 
+    // Extracted claim count emitted immediately after Stage A before Stage B runs.
+    const afterStageA = updates.find(
+      (u) =>
+        u.status.state === 'PROCESSING' &&
+        u.status.extractedClaims === 14 &&
+        u.status.checkedClaims === 0,
+    );
+    expect(afterStageA).toBeDefined();
+
     // Partial progress emitted after the first batch before the second batch completes.
-    const midUpdate = updates.find((u) => u.status.state === 'PROCESSING' && u.verdicts.length === 10);
+    const midUpdate = updates.find(
+      (u) =>
+        u.status.state === 'PROCESSING' &&
+        u.status.extractedClaims === 14 &&
+        u.status.checkedClaims === 10,
+    );
     expect(midUpdate).toBeDefined();
 
     // Cached rewatch makes 0 LLM calls.
