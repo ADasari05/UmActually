@@ -12,6 +12,30 @@ export const GEMINI_MAX_OUTPUT_TOKENS = 4096;
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
+// Remember keys whose project rejects google_search (e.g. unbilled free tier limit: 0)
+// so later blocks skip the wasted 429 round-trip during this worker session.
+const groundingBlockedKeys = new Set<string>();
+
+export function resetGeminiGroundingCacheForTests(): void {
+  groundingBlockedKeys.clear();
+}
+
+function extractGeminiErrorMessage(errorText: string): string {
+  const trimmed = errorText.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: { message?: unknown } };
+      if (typeof parsed.error?.message === 'string' && parsed.error.message.trim()) {
+        return parsed.error.message.trim().slice(0, 200);
+      }
+    } catch {
+      // Fall through to raw snippet.
+    }
+  }
+  return trimmed.slice(0, 180);
+}
+
 interface GeminiGroundingChunk {
   web?: {
     uri?: unknown;
@@ -92,9 +116,10 @@ export async function callGeminiChat(
   fetchImpl: typeof fetch = fetch,
   timeoutMs: number = GEMINI_TIMEOUT_MS,
 ): Promise<LlmJsonResponse> {
+  const trimmedKey = apiKey.trim();
   const model = request.model?.trim() || DEFAULT_MODELS.gemini;
   const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`;
-  let useWebSearch = Boolean(request.enableWebSearch);
+  let useWebSearch = Boolean(request.enableWebSearch) && !groundingBlockedKeys.has(trimmedKey);
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const generationConfig: Record<string, unknown> = {
@@ -161,14 +186,15 @@ export async function callGeminiChat(
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => '');
-      const suffix = errorText.slice(0, 180).trim();
-      // Fall back to standard JSON mode if a selected Gemini model rejects google_search tool.
+      const suffix = extractGeminiErrorMessage(errorText);
+      // Fall back to standard JSON mode if google_search is unsupported (400) or gated/exhausted (429).
       if (
-        response.status === 400 &&
         useWebSearch &&
         attempt === 1 &&
-        /google_search|tool/i.test(suffix)
+        (response.status === 429 ||
+          (response.status === 400 && /google_search|tool/i.test(suffix)))
       ) {
+        groundingBlockedKeys.add(trimmedKey);
         useWebSearch = false;
         continue;
       }

@@ -312,7 +312,8 @@ export default function SettingsView({
             )}
           </div>
           <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-            Includes free live Google Search grounding (5,000 queries/month).
+            Fast free tier (auto-enables live Google Search grounding when available on your
+            account).
           </p>
           {isProviderConfigured(settings, 'gemini') && (
             <div className="mt-2 space-y-1">

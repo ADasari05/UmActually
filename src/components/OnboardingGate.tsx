@@ -156,8 +156,8 @@ export default function OnboardingGate({
           </svg>
         </button>
         <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-          Uses your Google account and includes free live Google Search for accurate fact-checking.
-          Takes about 1 minute, no credit card.
+          Free with your Google account — fast with a generous daily limit, no credit card needed
+          (uses live Google Search automatically if enabled on your account).
         </p>
       </div>
 
