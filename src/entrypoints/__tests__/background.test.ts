@@ -550,4 +550,44 @@ describe('background router and pipeline integration', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(getPlatformInfo.mock.calls.length).toBe(callsAfterFinish);
   });
+
+  it('falls back to the active YouTube tab ID when START_VERIFICATION receives a stale closed tab ID', async () => {
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
+
+    // Real YouTube watch tab 309 already has captions loaded.
+    await sendToBackground(
+      {
+        type: 'VIDEO_CHANGED',
+        videoId: 'bJmZC6PEsMg',
+        title: 'Real Open Tab',
+        durationSec: 120,
+        hasEnglishCaptions: true,
+        segments: SAMPLE_SEGMENTS,
+      },
+      309,
+    );
+
+    vi.spyOn(browser.tabs, 'get').mockRejectedValue(new Error('No tab with id: 362'));
+    vi.spyOn(browser.tabs, 'query').mockResolvedValue([
+      { id: 309, url: 'https://www.youtube.com/watch?v=bJmZC6PEsMg' },
+    ] as never);
+
+    const res = await sendToBackground<{ ok: boolean; error?: string }>({
+      type: 'START_VERIFICATION',
+      tabId: 362,
+    });
+    expect(res).toEqual({ ok: true });
+    await flushMicrotasks();
+
+    const state = await sendToBackground<VideoStateSnapshot>({
+      type: 'GET_VIDEO_STATE',
+      tabId: 309,
+    });
+    expect(state.status.state).toBe('READY');
+    expect(state.verdicts).toHaveLength(1);
+    expect(callLlm).toHaveBeenCalled();
+  });
 });

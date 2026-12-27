@@ -376,4 +376,59 @@ describe('Side Panel App user journeys', () => {
       container.querySelector('[data-claim-id="vid-1:c2"]')?.getAttribute('data-active'),
     ).toBe('true');
   });
+
+  it('ignores tabs.onActivated from other windows such as OAuth popups', async () => {
+    await saveProviderSettings({
+      activeProvider: 'openrouter',
+      openrouter: { apiKey: 'sk-or-1', model: DEFAULT_MODELS.openrouter },
+    });
+    vi.spyOn(browser.tabs, 'query').mockImplementation(
+      async () => [{ id: 1, windowId: 10 }] as never,
+    );
+    tabStates.set(1, {
+      videoId: 'vid-main',
+      title: 'Main Window Video',
+      durationSec: 120,
+      currentTimeSec: 0,
+      theme: 'dark',
+      status: { state: 'IDLE' },
+      verdicts: [],
+    });
+    tabStates.set(999, createIdleSnapshot('dark'));
+
+    await act(async () => {
+      root.render(<App />);
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('Main Window Video');
+
+    // Simulate OAuth popup tab activating in a separate window (windowId: 20).
+    await act(async () => {
+      await fakeBrowser.tabs.onActivated.trigger({ tabId: 999, windowId: 20 });
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('Main Window Video');
+
+    // Broadcast for real tab 1 must still be accepted.
+    await act(async () => {
+      await fakeBrowser.runtime.onMessage.trigger(
+        {
+          type: 'STATE_BROADCAST',
+          tabId: 1,
+          snapshot: {
+            videoId: 'vid-main',
+            title: 'Main Window Video Updated',
+            durationSec: 120,
+            currentTimeSec: 10,
+            theme: 'dark',
+            status: { state: 'READY', checkedUpToSec: 120, totalDurationSec: 120 },
+            verdicts: SAMPLE_VERDICTS,
+          },
+        },
+        {},
+      );
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('Main Window Video Updated');
+  });
 });

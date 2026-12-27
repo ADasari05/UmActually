@@ -44,6 +44,7 @@ export default function App() {
   const [checkingTab, setCheckingTab] = useState(false);
 
   const activeTabIdRef = useRef<number | null>(null);
+  const windowIdRef = useRef<number | null>(null);
   const feedRef = useRef<HTMLElement | null>(null);
   const lastScrolledIdRef = useRef<string | null>(null);
 
@@ -95,6 +96,9 @@ export default function App() {
     const init = async (): Promise<void> => {
       const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
       if (!cancelled && activeTab?.id !== undefined) {
+        if (typeof activeTab.windowId === 'number') {
+          windowIdRef.current = activeTab.windowId;
+        }
         await loadTabState(activeTab.id);
       }
     };
@@ -127,7 +131,14 @@ export default function App() {
       return false;
     };
 
-    const onTabActivated = (activeInfo: { tabId: number }): void => {
+    const onTabActivated = (activeInfo: { tabId: number; windowId?: number }): void => {
+      if (
+        windowIdRef.current !== null &&
+        typeof activeInfo.windowId === 'number' &&
+        activeInfo.windowId !== windowIdRef.current
+      ) {
+        return;
+      }
       void loadTabState(activeInfo.tabId);
     };
 
@@ -201,9 +212,30 @@ export default function App() {
     setCheckError(null);
     setCheckingTab(true);
     try {
+      let targetTabId = activeTabIdRef.current ?? undefined;
+      try {
+        const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
+        if (activeTab?.id !== undefined) {
+          targetTabId = activeTab.id;
+          if (typeof activeTab.windowId === 'number') {
+            windowIdRef.current = activeTab.windowId;
+          }
+          if (activeTab.id !== activeTabIdRef.current) {
+            activeTabIdRef.current = activeTab.id;
+            const synced = await sendRuntimeMessage({
+              type: 'GET_VIDEO_STATE',
+              tabId: activeTab.id,
+            });
+            setSnapshot(synced);
+          }
+        }
+      } catch {
+        // Fall back to cached activeTabIdRef if querying current tab fails.
+      }
+
       const res = await sendRuntimeMessage({
         type: 'START_VERIFICATION',
-        tabId: activeTabIdRef.current ?? undefined,
+        tabId: targetTabId,
       });
       if (!res?.ok) {
         setCheckError(res?.error || 'Could not start verification.');

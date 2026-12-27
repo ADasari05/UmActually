@@ -434,10 +434,21 @@ export function setupBackground(options: BackgroundOptions = {}): void {
           return;
         }
 
-        const tabId = await resolveActiveTabId(message.tabId ?? sender.tab?.id);
+        let tabId = await resolveActiveTabId(message.tabId ?? sender.tab?.id);
         if (tabId === undefined) {
           sendResponse({ ok: false, error: 'No active tab found.' });
           return;
+        }
+
+        let tab = await browser.tabs.get(tabId).catch(() => undefined);
+        if (!tab && (!tabStates.get(tabId)?.videoId || !tabCaptions.has(tabId))) {
+          const [activeTab] = await browser.tabs
+            .query({ active: true, currentWindow: true })
+            .catch(() => []);
+          if (activeTab?.id !== undefined) {
+            tab = activeTab;
+            tabId = activeTab.id;
+          }
         }
 
         const state = tabStates.get(tabId);
@@ -450,14 +461,6 @@ export function setupBackground(options: BackgroundOptions = {}): void {
           startTabVerification(tabId);
           sendResponse({ ok: true });
           return;
-        }
-
-        let tab = await browser.tabs.get(tabId).catch(() => undefined);
-        if (!tab) {
-          const [activeTab] = await browser.tabs
-            .query({ active: true, currentWindow: true })
-            .catch(() => []);
-          tab = activeTab;
         }
 
         if (!isYouTubeWatchUrl(tab?.url)) {
