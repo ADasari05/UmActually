@@ -1,6 +1,8 @@
 import 'fake-indexeddb/auto';
 import { clear, createStore, type UseStore } from 'idb-keyval';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+import { clearStoredLogs, getStoredLogs } from '@/lib/debug/logger';
 import { createVerificationScheduler, type VerificationJobUpdate } from '@/lib/pipeline/scheduler';
 import { ProviderError } from '@/lib/providers/types';
 import { getCachedVideo, saveVideoBlockVerdicts } from '@/lib/storage/cache';
@@ -411,5 +413,69 @@ describe('Verification scheduler user journeys', () => {
     expect(last?.verdicts).toHaveLength(10);
     // Block 0 is not marked complete in cache so retrying re-checks it cleanly.
     expect(await getCachedVideo('vid-mid-limit', store)).toBeNull();
+  });
+
+  it('logs block range metadata and extracted Stage A claim texts in dev logs', async () => {
+    fakeBrowser.reset();
+    await clearStoredLogs();
+
+    const scheduler = createVerificationScheduler({
+      callLlm: async ({ userPrompt }) => {
+        if (userPrompt.includes('Transcript:')) {
+          return {
+            text: JSON.stringify({
+              claims: [
+                {
+                  startSec: 12,
+                  endSec: 18,
+                  claimText: 'Tariffs hit 130 percent.',
+                  category: 'current_event',
+                  searchQueries: ['tariffs 130 percent'],
+                },
+              ],
+            }),
+            providerUsed: 'gemini',
+            modelUsed: 'gemini-3.5-flash-lite',
+          };
+        }
+        return {
+          text: JSON.stringify({
+            verdicts: [
+              { id: 'b0-c1', verdict: 'false', explanation: 'Refuted.', sourceUrls: [] },
+            ],
+          }),
+          providerUsed: 'gemini',
+          modelUsed: 'gemini-3.5-flash-lite',
+        };
+      },
+      retrieveEvidence: async () => new Map(),
+      getCachedVideo: (id) => getCachedVideo(id, store),
+      saveBlockVerdicts: (id, idx, v) => saveVideoBlockVerdicts(id, idx, v, 1000, store),
+      onUpdate: () => {},
+    });
+
+    await scheduler.startVideo({
+      videoId: 'vid-logs',
+      title: 'Log Check Video',
+      durationSec: 120,
+      segments: [{ startSec: 10, durationSec: 5, text: 'Tariffs hit 130 percent.' }],
+    });
+
+    // Wait for async storage write queue to flush.
+    await new Promise((r) => setTimeout(r, 10));
+    const logs = await getStoredLogs();
+    const blockStart = logs.find((entry) => entry.event === 'block_start');
+    const stageADone = logs.find((entry) => entry.event === 'stage_a_done');
+
+    expect(blockStart?.data).toMatchObject({
+      blockIndex: 0,
+      startSec: 10,
+      endSec: 15,
+      charCount: expect.any(Number),
+    });
+    expect(stageADone?.data).toMatchObject({
+      claimCount: 1,
+      claims: ['[12s] Tariffs hit 130 percent.'],
+    });
   });
 });
