@@ -187,9 +187,6 @@ export async function retrieveEvidenceForClaim(
     fetchGoogleNewsEvidence(primaryQuery, fetchImpl, 5),
     fetchFactCheckRssEvidence(primaryQuery, options),
   ];
-  if (claim.category === 'current_event') {
-    tasks.push(fetchGdeltEvidence(primaryQuery, fetchImpl, 4));
-  }
 
   const settled = await Promise.allSettled(tasks);
   for (const res of settled) {
@@ -200,22 +197,30 @@ export async function retrieveEvidenceForClaim(
   let budgeted = dedupeAndBudgetSnippets(collected, maxSnippets, primaryRelevanceQuery);
 
   const secondaryQuery = claim.searchQueries[1]?.trim();
-  if (
-    budgeted.length < 2 &&
-    secondaryQuery &&
-    secondaryQuery.toLowerCase() !== primaryQuery.toLowerCase()
-  ) {
-    const fallbackSettled = await Promise.allSettled([
-      fetchGoogleNewsEvidence(secondaryQuery, fetchImpl, 4),
-      queryWikiKnowledge(secondaryQuery, fetchImpl),
-    ]);
+  const hasDistinctSecondary =
+    Boolean(secondaryQuery) && secondaryQuery!.toLowerCase() !== primaryQuery.toLowerCase();
+  if (budgeted.length < 2 && (hasDistinctSecondary || claim.category === 'current_event')) {
+    const fallbackTasks: Array<Promise<EvidenceSnippet[]>> = [];
+    if (hasDistinctSecondary) {
+      fallbackTasks.push(
+        fetchGoogleNewsEvidence(secondaryQuery!, fetchImpl, 4),
+        queryWikiKnowledge(secondaryQuery!, fetchImpl),
+      );
+    }
+    // GDELT enforces 1 req/5s and frequently times out; keep it off the hot path.
+    if (claim.category === 'current_event') {
+      fallbackTasks.push(fetchGdeltEvidence(primaryQuery, fetchImpl, 4));
+    }
+    const fallbackSettled = await Promise.allSettled(fallbackTasks);
     for (const res of fallbackSettled) {
       if (res.status === 'fulfilled') collected.push(...res.value);
     }
     budgeted = dedupeAndBudgetSnippets(
       collected,
       maxSnippets,
-      `${claim.claimText} ${primaryQuery} ${secondaryQuery}`,
+      hasDistinctSecondary
+        ? `${claim.claimText} ${primaryQuery} ${secondaryQuery}`
+        : primaryRelevanceQuery,
     );
   }
 

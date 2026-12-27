@@ -218,4 +218,65 @@ describe('Fact-Check RSS caching and Option A retrieval waterfall', () => {
     const downFetch = vi.fn<typeof fetch>().mockRejectedValue(new Error('offline'));
     expect(await retrieveEvidenceForClaim(rumor, { fetchImpl: downFetch, cacheStore, feeds: [] })).toEqual([]);
   });
+
+  it('skips GDELT on the hot path when >=2 snippets are found and falls back to GDELT when sparse', async () => {
+    const claim: ExtractedClaim = {
+      id: 'c-gdelt',
+      startSec: 15,
+      endSec: 22,
+      claimText: 'US and China extended their trade truce for six months.',
+      category: 'current_event',
+      searchQueries: ['US China trade truce'],
+    };
+
+    const richCalls: string[] = [];
+    const richFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      richCalls.push(url);
+      if (url.includes('news.google.com')) {
+        return new Response(
+          `<?xml version="1.0"?><rss version="2.0"><channel>
+            <item><title>US China trade truce extended six months</title><link>https://news.google.com/1</link><description>Six month extension.</description><source>Reuters</source></item>
+            <item><title>China US trade truce update</title><link>https://news.google.com/2</link><description>Truce extended.</description><source>AP</source></item>
+          </channel></rss>`,
+        );
+      }
+      return new Response('{}');
+    });
+    const richRes = await retrieveEvidenceForClaim(claim, {
+      fetchImpl: richFetch,
+      cacheStore,
+      feeds: [],
+    });
+    expect(richRes.length).toBeGreaterThanOrEqual(2);
+    expect(richCalls.some((u) => u.includes('api.gdeltproject.org'))).toBe(false);
+
+    const sparseCalls: string[] = [];
+    const sparseFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      sparseCalls.push(url);
+      if (url.includes('api.gdeltproject.org')) {
+        return new Response(
+          JSON.stringify({
+            articles: [
+              {
+                url: 'https://www.reuters.com/trade-truce',
+                title: 'US and China extend trade truce for six months',
+                domain: 'reuters.com',
+                language: 'English',
+              },
+            ],
+          }),
+        );
+      }
+      return new Response('{}');
+    });
+    const sparseRes = await retrieveEvidenceForClaim(claim, {
+      fetchImpl: sparseFetch,
+      cacheStore,
+      feeds: [],
+    });
+    expect(sparseCalls.some((u) => u.includes('api.gdeltproject.org'))).toBe(true);
+    expect(sparseRes.some((s) => s.sourceType === 'gdelt')).toBe(true);
+  });
 });
