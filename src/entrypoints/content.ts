@@ -497,7 +497,11 @@ export default defineContentScript({
       stopTheme();
       controller.destroy();
       unmountOverlays();
-      browser.runtime.onMessage.removeListener(onTabMessage);
+      try {
+        browser.runtime?.onMessage?.removeListener(onTabMessage);
+      } catch {
+        // Extension context already invalidated on reload.
+      }
     });
   },
 });
