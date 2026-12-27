@@ -152,11 +152,18 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
       const evidenceMap = await deps.retrieveEvidence(claims);
       if (job.cancelled) return;
       let totalSnippets = 0;
-      for (const list of evidenceMap.values()) totalSnippets += list.length;
+      const bySource: Record<string, number> = {};
+      for (const list of evidenceMap.values()) {
+        totalSnippets += list.length;
+        for (const snippet of list) {
+          bySource[snippet.sourceType] = (bySource[snippet.sourceType] ?? 0) + 1;
+        }
+      }
       log.info('evidence_done', `Retrieved ${totalSnippets} evidence snippets`, {
         videoId: job.videoId,
         blockIndex: block.blockIndex,
         totalSnippets,
+        bySource,
         durationMs: Date.now() - evStart,
       });
 
@@ -172,10 +179,15 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
         providerUsed: stageBRes.providerUsed,
         modelUsed: stageBRes.modelUsed,
       });
+      const byVerdict: Record<string, number> = {};
+      for (const v of newVerdicts) {
+        byVerdict[v.verdict] = (byVerdict[v.verdict] ?? 0) + 1;
+      }
       log.info('stage_b_done', `Produced ${newVerdicts.length} verdicts`, {
         videoId: job.videoId,
         blockIndex: block.blockIndex,
         verdictCount: newVerdicts.length,
+        byVerdict,
         provider: stageBRes.providerUsed,
         model: stageBRes.modelUsed,
         durationMs: Date.now() - stageBStart,
