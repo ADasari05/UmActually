@@ -189,6 +189,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
         blockIndex: block.blockIndex,
         verdictCount: newVerdicts.length,
         byVerdict,
+        groundingSourceCount: stageBRes.groundingSources?.length ?? 0,
         provider: stageBRes.providerUsed,
         model: stageBRes.modelUsed,
         durationMs: Date.now() - stageBStart,
