@@ -96,18 +96,24 @@ export function buildStageAPrompt(
 ): { systemPrompt: string; userPrompt: string } {
   const systemPrompt = [
     'You are an objective fact-checking claim extractor.',
-    `Extract AT MOST ${MAX_CLAIMS_PER_BLOCK} highest-signal, verifiable factual claims from the timestamped YouTube transcript.`,
-    'Include statistics, dates, historical facts, scientific claims, direct quotes, current events, and viral rumors.',
-    'Ignore opinions, predictions, jokes, sponsorships, greetings, and subjective commentary.',
+    `Extract AT MOST ${MAX_CLAIMS_PER_BLOCK} concrete, verifiable factual claims from the timestamped YouTube transcript.`,
+    'Include statistics, dates, named policy or legal actions, historical facts, scientific claims, and specific reported events.',
+    'Exclude opinions, value judgments (e.g. "it is very important that..."), predictions, jokes, sponsorships, greetings, and vague commentary.',
+    'Use raw integer seconds from the [123s] markers for startSec and endSec (NOT MM:SS or MMSS format).',
     'Return strict JSON with shape: {"claims":[{"startSec":number,"endSec":number,"claimText":string,"category":"evergreen"|"current_event"|"viral_rumor","searchQueries":string[]}]}',
-    'Provide 1-2 concise searchQueries per claim. If no verifiable factual claims exist, return {"claims":[]}.',
+    'Provide 1-2 short 3-6 word keyword searchQueries per claim (no full sentences, no search operators). If no verifiable factual claims exist, return {"claims":[]}.',
   ].join('\n');
+
+  const transcriptText =
+    block.segments.length > 0
+      ? block.segments.map((seg) => `[${Math.floor(seg.startSec)}s] ${seg.text}`).join('\n')
+      : block.formattedText;
 
   const userPrompt = [
     `Video title: ${videoTitle || 'Untitled video'}`,
     `Block range: ${Math.floor(block.startSec)}s to ${Math.ceil(block.endSec)}s`,
     'Transcript:',
-    block.formattedText,
+    transcriptText,
   ].join('\n');
 
   return { systemPrompt, userPrompt };
@@ -136,9 +142,17 @@ export function parseStageAResponse(
     const claimText = typeof rec.claimText === 'string' ? rec.claimText.trim() : '';
     if (!claimText) continue;
 
-    const rawStart = typeof rec.startSec === 'number' && Number.isFinite(rec.startSec) ? rec.startSec : minSec;
+    const rawStartCandidate = rec.startSec ?? rec.start_sec;
+    const rawStart =
+      typeof rawStartCandidate === 'number' && Number.isFinite(rawStartCandidate)
+        ? rawStartCandidate
+        : minSec;
     const startSec = Math.min(Math.max(rawStart, minSec), maxSec);
-    const rawEnd = typeof rec.endSec === 'number' && Number.isFinite(rec.endSec) ? rec.endSec : startSec + 10;
+    const rawEndCandidate = rec.endSec ?? rec.end_sec;
+    const rawEnd =
+      typeof rawEndCandidate === 'number' && Number.isFinite(rawEndCandidate)
+        ? rawEndCandidate
+        : startSec + 10;
     const endSec = Math.min(Math.max(rawEnd, startSec + 1), maxSec + 10);
 
     const category: ClaimCategory =
@@ -173,10 +187,13 @@ export function buildStageBPrompt(
 ): { systemPrompt: string; userPrompt: string } {
   const systemPrompt = [
     'You are a careful, impartial fact-checker.',
-    'Judge EACH claim STRICTLY using ONLY the provided evidence snippets for that claim.',
-    'If evidence is insufficient, missing, or contradictory, mark verdict as "unverified" instead of guessing.',
+    'Evaluate EACH claim using ONLY the provided evidence snippets for that claim:',
+    '- "true": corroborating reputable news reports/headlines or encyclopedia excerpts directly support the core factual claim.',
+    '- "false": provided evidence directly contradicts the claim.',
+    '- "misleading": provided evidence shows the claim mixes a real fact with an exaggerated number, missing crucial context, or distorted framing.',
+    '- "unverified": ONLY when the provided evidence does not address the claim or is genuinely inconclusive or conflicting.',
     'Keep each explanation concise (1-2 neutral sentences).',
-    'Cite ONLY URLs that appear verbatim in that claim\'s evidence snippets.',
+    'Always cite verbatim URLs from that claim\'s evidence array in sourceUrls whenever evidence supports a "true", "false", or "misleading" verdict.',
     'Return strict JSON with shape: {"verdicts":[{"id":string,"verdict":"true"|"false"|"misleading"|"unverified","explanation":string,"sourceUrls":string[]}]}',
   ].join('\n');
 
@@ -186,6 +203,7 @@ export function buildStageBPrompt(
     evidence: (evidenceByClaimId.get(claim.id) ?? []).map((snippet) => ({
       title: snippet.title,
       publisher: snippet.publisher,
+      ...(snippet.publishedAt ? { publishedAt: snippet.publishedAt } : {}),
       url: snippet.url,
       snippet: snippet.snippet,
     })),
