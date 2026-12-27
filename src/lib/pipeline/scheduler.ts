@@ -20,6 +20,8 @@ import {
   parseStageBResponse,
 } from './prompts';
 
+export const STAGE_B_BATCH_SIZE = 10;
+
 export interface VerificationJobUpdate {
   videoId: string;
   status: VideoStatus;
@@ -134,18 +136,32 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
       const evidenceMap = await deps.retrieveEvidence(claims);
       if (job.cancelled) return;
 
-      const stageBPrompt = buildStageBPrompt(claims, evidenceMap, job.title);
-      const stageBRes = await deps.callLlm({ ...stageBPrompt, enableWebSearch: true });
-      if (job.cancelled) return;
+      const newVerdicts: FactCheckVerdict[] = [];
+      for (let i = 0; i < claims.length; i += STAGE_B_BATCH_SIZE) {
+        const batch = claims.slice(i, i + STAGE_B_BATCH_SIZE);
+        const stageBPrompt = buildStageBPrompt(batch, evidenceMap, job.title);
+        const stageBRes = await deps.callLlm({ ...stageBPrompt, enableWebSearch: true });
+        if (job.cancelled) return;
 
-      const newVerdicts = parseStageBResponse(stageBRes.text, {
-        videoId: job.videoId,
-        claims,
-        evidenceByClaimId: evidenceMap,
-        groundingSources: stageBRes.groundingSources,
-        providerUsed: stageBRes.providerUsed,
-        modelUsed: stageBRes.modelUsed,
-      });
+        const batchVerdicts = parseStageBResponse(stageBRes.text, {
+          videoId: job.videoId,
+          claims: batch,
+          evidenceByClaimId: evidenceMap,
+          groundingSources: stageBRes.groundingSources,
+          providerUsed: stageBRes.providerUsed,
+          modelUsed: stageBRes.modelUsed,
+        });
+        newVerdicts.push(...batchVerdicts);
+        for (const v of batchVerdicts) job.verdictsById.set(v.id, v);
+
+        if (i + STAGE_B_BATCH_SIZE < claims.length) {
+          emit(job, {
+            state: 'PROCESSING',
+            checkedUpToSec: computeCheckedUpToSec(job),
+            totalDurationSec: job.durationSec,
+          });
+        }
+      }
 
       const updated = await deps.saveBlockVerdicts(job.videoId, block.blockIndex, newVerdicts);
       for (const v of updated.verdicts) job.verdictsById.set(v.id, v);

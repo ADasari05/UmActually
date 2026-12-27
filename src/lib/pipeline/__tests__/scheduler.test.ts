@@ -213,4 +213,91 @@ describe('Verification scheduler user journeys', () => {
     expect(last?.verdicts).toHaveLength(1);
     expect(last?.verdicts[0]?.verdict).toBe('false');
   });
+
+  it('batches Stage B into chunks of 10 when Stage A extracts more than 10 claims', async () => {
+    const updates: VerificationJobUpdate[] = [];
+    const stageBBatchSizes: number[] = [];
+    const stageBWebSearchFlags: Array<boolean | undefined> = [];
+
+    const callLlm = vi
+      .fn()
+      .mockImplementation(
+        async ({
+          userPrompt,
+          enableWebSearch,
+        }: {
+          userPrompt: string;
+          enableWebSearch?: boolean;
+        }) => {
+          if (userPrompt.includes('Transcript:')) {
+            const claims = Array.from({ length: 14 }, (_, idx) => ({
+              startSec: 10 + idx * 5,
+              endSec: 14 + idx * 5,
+              claimText: `Fact number ${idx + 1}.`,
+              category: 'current_event',
+              searchQueries: [`fact ${idx + 1}`],
+            }));
+            return {
+              text: JSON.stringify({ claims }),
+              providerUsed: 'gemini' as const,
+              modelUsed: 'gemini-3.5-flash-lite',
+            };
+          }
+
+          const marker = 'Claims and retrieved evidence:\n';
+          const jsonPart = userPrompt.slice(userPrompt.indexOf(marker) + marker.length);
+          const batch = JSON.parse(jsonPart) as Array<{ id: string }>;
+          stageBBatchSizes.push(batch.length);
+          stageBWebSearchFlags.push(enableWebSearch);
+          return {
+            text: JSON.stringify({
+              verdicts: batch.map((c) => ({
+                id: c.id,
+                verdict: 'true',
+                explanation: `Verified ${c.id}.`,
+                sourceUrls: [],
+              })),
+            }),
+            providerUsed: 'gemini' as const,
+            modelUsed: 'gemini-3.5-flash-lite',
+          };
+        },
+      );
+
+    const scheduler = createVerificationScheduler({
+      callLlm,
+      retrieveEvidence: async () => new Map(),
+      getCachedVideo: (id) => getCachedVideo(id, store),
+      saveBlockVerdicts: (id, idx, v) => saveVideoBlockVerdicts(id, idx, v, 2000, store),
+      onUpdate: (u) => updates.push(u),
+    });
+
+    await scheduler.startVideo({
+      videoId: 'vid-dense',
+      title: 'Dense News Block',
+      durationSec: 300,
+      segments: [{ startSec: 10, durationSec: 5, text: 'Dense block with 14 claims.' }],
+    });
+
+    expect(stageBBatchSizes).toEqual([10, 4]);
+    expect(stageBWebSearchFlags).toEqual([true, true]);
+
+    const finalUpdate = updates[updates.length - 1];
+    expect(finalUpdate?.status.state).toBe('READY');
+    expect(finalUpdate?.verdicts).toHaveLength(14);
+
+    // Partial progress emitted after the first batch before the second batch completes.
+    const midUpdate = updates.find((u) => u.status.state === 'PROCESSING' && u.verdicts.length === 10);
+    expect(midUpdate).toBeDefined();
+
+    // Cached rewatch makes 0 LLM calls.
+    callLlm.mockClear();
+    await scheduler.startVideo({
+      videoId: 'vid-dense',
+      title: 'Dense News Block',
+      durationSec: 300,
+      segments: [{ startSec: 10, durationSec: 5, text: 'Dense block with 14 claims.' }],
+    });
+    expect(callLlm).not.toHaveBeenCalled();
+  });
 });
