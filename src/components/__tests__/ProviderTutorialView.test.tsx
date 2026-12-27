@@ -112,7 +112,32 @@ describe('ProviderTutorialView', () => {
     expect(link.href).toBe('https://aistudio.google.com/app/apikey');
     expect(link.target).toBe('_blank');
 
-    const input = container.querySelector('input[type="password"]') as HTMLInputElement;
+    const label = container.querySelector('label[for="gemini-api-key"]');
+    expect(label?.textContent).toContain('Paste your API key');
+
+    const input = container.querySelector('#gemini-api-key') as HTMLInputElement;
+    expect(input.type).toBe('password');
+
+    const showBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Show',
+    ) as HTMLButtonElement | undefined;
+    await act(async () => {
+      showBtn?.click();
+    });
+    expect(input.type).toBe('text');
+
+    const pauseBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Pause',
+    ) as HTMLButtonElement | undefined;
+    await act(async () => {
+      pauseBtn?.click();
+    });
+    expect(pauseBtn?.textContent).toBe('Play');
+    await act(async () => {
+      vi.advanceTimersByTime(7000);
+    });
+    expect(container.textContent).toContain('Step 1 of 3');
+
     const form = container.querySelector('form') as HTMLFormElement;
     await act(async () => {
       setInputValue(input, '  AIza-demo  ');
