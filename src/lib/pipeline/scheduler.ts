@@ -126,6 +126,9 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
       log.info('block_start', `Checking block ${block.blockIndex} for ${job.videoId}`, {
         videoId: job.videoId,
         blockIndex: block.blockIndex,
+        startSec: Math.floor(block.startSec),
+        endSec: Math.ceil(block.endSec),
+        charCount: block.formattedText.length,
       });
 
       const stageAStart = Date.now();
@@ -138,6 +141,7 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
         videoId: job.videoId,
         blockIndex: block.blockIndex,
         claimCount: claims.length,
+        claims: claims.map((c) => `[${Math.floor(c.startSec)}s] ${c.claimText}`),
         provider: stageARes.providerUsed,
         model: stageARes.modelUsed,
         durationMs: Date.now() - stageAStart,
