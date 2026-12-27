@@ -26,8 +26,8 @@ describe('Stage A/B prompts and defensive JSON parsing', () => {
     });
   });
 
-  it('caps Stage A claims at 12, clamps timestamps, and drops malformed items', () => {
-    const noisyClaims = Array.from({ length: 16 }, (_, idx) => ({
+  it('applies safety cap in Stage A parser, clamps timestamps, drops malformed items, and keeps prompt uncapped', () => {
+    const noisyClaims = Array.from({ length: 30 }, (_, idx) => ({
       startSec: idx === 0 ? -50 : 20 + idx,
       endSec: idx === 0 ? 500 : 30 + idx,
       claimText: idx === 2 ? '   ' : `Claim #${idx + 1}`,
@@ -37,6 +37,7 @@ describe('Stage A/B prompts and defensive JSON parsing', () => {
 
     const parsed = parseStageAResponse(JSON.stringify({ claims: noisyClaims }), SAMPLE_BLOCK);
     expect(parsed).toHaveLength(MAX_CLAIMS_PER_BLOCK);
+    expect(MAX_CLAIMS_PER_BLOCK).toBe(25);
     expect(parsed[0]?.startSec).toBe(10);
     expect(parsed[0]?.endSec).toBe(310);
     expect(parsed[0]?.searchQueries).toEqual(['query one', 'query two']);
@@ -45,7 +46,9 @@ describe('Stage A/B prompts and defensive JSON parsing', () => {
 
     const prompt = buildStageAPrompt(SAMPLE_BLOCK, 'Paris Architecture');
     expect(prompt.userPrompt).toContain('Paris Architecture');
-    expect(prompt.systemPrompt).toContain('AT MOST 12');
+    expect(prompt.systemPrompt).not.toContain('AT MOST 12');
+    expect(prompt.systemPrompt).toContain('EVERY distinct');
+    expect(prompt.systemPrompt).toContain('hedged or opinionated');
   });
 
   it('strips hallucinated URLs in Stage B and keeps only verified evidence citations', () => {

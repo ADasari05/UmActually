@@ -9,7 +9,8 @@ import type {
 } from '@/lib/types';
 import type { TranscriptBlock } from '@/lib/youtube/captions';
 
-export const MAX_CLAIMS_PER_BLOCK = 12;
+// Parser-side safety ceiling against runaway LLM JSON output; prompt itself is uncapped.
+export const MAX_CLAIMS_PER_BLOCK = 25;
 
 const VALID_CATEGORIES: ReadonlySet<string> = new Set<ClaimCategory>([
   'evergreen',
@@ -97,9 +98,11 @@ export function buildStageAPrompt(
 ): { systemPrompt: string; userPrompt: string } {
   const systemPrompt = [
     'You are an objective fact-checking claim extractor.',
-    `Extract AT MOST ${MAX_CLAIMS_PER_BLOCK} concrete, verifiable factual claims from the timestamped YouTube transcript.`,
-    'Include statistics, dates, named policy or legal actions, historical facts, scientific claims, and specific reported events.',
-    'Exclude opinions, value judgments (e.g. "it is very important that..."), predictions, jokes, sponsorships, greetings, and vague commentary.',
+    'Scan the ENTIRE timestamped YouTube transcript from start to finish and extract EVERY distinct, verifiable factual claim.',
+    'Include statistics, dates, named policy or legal actions, historical facts, scientific claims, specific reported events, and disputed or partisan factual assertions.',
+    'Keep factual assertions, numbers, and causal claims even when wrapped in hedged or opinionated phrasing (e.g. "I think unemployment ticked down 0.1%"). Prioritize specific figures and controversial assertions over safe headline summaries.',
+    'Exclude ONLY pure value judgments (e.g. "a permanent deal would be better"), open-ended predictions, jokes, sponsorships, greetings, and vague commentary with no underlying checkable fact.',
+    'Merge repeated mentions of the exact same claim within a block into one entry at its first appearance.',
     'Use raw integer seconds from the [123s] markers for startSec and endSec (NOT MM:SS or MMSS format).',
     'Return strict JSON with shape: {"claims":[{"startSec":number,"endSec":number,"claimText":string,"category":"evergreen"|"current_event"|"viral_rumor","searchQueries":string[]}]}',
     'Provide 1-2 short 3-6 word keyword searchQueries per claim (no full sentences, no search operators). If no verifiable factual claims exist, return {"claims":[]}.',

@@ -21,6 +21,8 @@ import {
   parseStageBResponse,
 } from './prompts';
 
+export const STAGE_B_BATCH_SIZE = 10;
+
 export interface VerificationJobUpdate {
   videoId: string;
   status: VideoStatus;
@@ -168,18 +170,41 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
       });
 
       const stageBStart = Date.now();
-      const stageBPrompt = buildStageBPrompt(claims, evidenceMap, job.title);
-      const stageBRes = await deps.callLlm({ ...stageBPrompt, enableWebSearch: true });
-      if (job.cancelled) return;
+      const newVerdicts: FactCheckVerdict[] = [];
+      let batchCount = 0;
+      let groundingSourceCount = 0;
+      let lastProvider = stageARes.providerUsed;
+      let lastModel = stageARes.modelUsed;
+      for (let i = 0; i < claims.length; i += STAGE_B_BATCH_SIZE) {
+        const batch = claims.slice(i, i + STAGE_B_BATCH_SIZE);
+        const stageBPrompt = buildStageBPrompt(batch, evidenceMap, job.title);
+        const stageBRes = await deps.callLlm({ ...stageBPrompt, enableWebSearch: true });
+        if (job.cancelled) return;
 
-      const newVerdicts = parseStageBResponse(stageBRes.text, {
-        videoId: job.videoId,
-        claims,
-        evidenceByClaimId: evidenceMap,
-        groundingSources: stageBRes.groundingSources,
-        providerUsed: stageBRes.providerUsed,
-        modelUsed: stageBRes.modelUsed,
-      });
+        batchCount += 1;
+        groundingSourceCount += stageBRes.groundingSources?.length ?? 0;
+        lastProvider = stageBRes.providerUsed;
+        lastModel = stageBRes.modelUsed;
+
+        const batchVerdicts = parseStageBResponse(stageBRes.text, {
+          videoId: job.videoId,
+          claims: batch,
+          evidenceByClaimId: evidenceMap,
+          groundingSources: stageBRes.groundingSources,
+          providerUsed: stageBRes.providerUsed,
+          modelUsed: stageBRes.modelUsed,
+        });
+        newVerdicts.push(...batchVerdicts);
+        for (const v of batchVerdicts) job.verdictsById.set(v.id, v);
+
+        if (i + STAGE_B_BATCH_SIZE < claims.length) {
+          emit(job, {
+            state: 'PROCESSING',
+            checkedUpToSec: computeCheckedUpToSec(job),
+            totalDurationSec: job.durationSec,
+          });
+        }
+      }
       const byVerdict: Record<string, number> = {};
       for (const v of newVerdicts) {
         byVerdict[v.verdict] = (byVerdict[v.verdict] ?? 0) + 1;
@@ -189,9 +214,10 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
         blockIndex: block.blockIndex,
         verdictCount: newVerdicts.length,
         byVerdict,
-        groundingSourceCount: stageBRes.groundingSources?.length ?? 0,
-        provider: stageBRes.providerUsed,
-        model: stageBRes.modelUsed,
+        groundingSourceCount,
+        batchCount,
+        provider: lastProvider,
+        model: lastModel,
         durationMs: Date.now() - stageBStart,
       });
 
