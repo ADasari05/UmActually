@@ -199,4 +199,90 @@ describe('OnboardingGate and SettingsView user journeys', () => {
     expect(clearCacheFn).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('Cleared cached videos.');
   });
+
+  it('completes Puter onboarding tutorial, surfaces OpenRouter OAuth errors, and persists model changes in SettingsView', async () => {
+    const onConnected = vi.fn();
+    const signInPuterFn = vi.fn().mockResolvedValue({ ok: true });
+
+    fakeBrowser.runtime.onMessage.addListener((msg: unknown) => {
+      if (isRuntimeMessage(msg) && msg.type === 'CONNECT_OPENROUTER') {
+        return Promise.resolve({ ok: false, error: 'OAuth cancelled.' });
+      }
+      if (isRuntimeMessage(msg) && msg.type === 'SETTINGS_UPDATED') {
+        return Promise.resolve({ ok: true });
+      }
+      return undefined;
+    });
+
+    await act(async () => {
+      root.render(<OnboardingGate onConnected={onConnected} signInPuterFn={signInPuterFn} />);
+      await flushAsync();
+    });
+
+    // OpenRouter error is shown inside the tutorial view without calling onConnected.
+    const orBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Connect with OpenRouter'),
+    );
+    await act(async () => {
+      orBtn?.click();
+      await flushAsync();
+    });
+    const orProceed = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Go to OpenRouter & Connect'),
+    );
+    await act(async () => {
+      orProceed?.click();
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('OAuth cancelled.');
+    expect(onConnected).not.toHaveBeenCalled();
+
+    // Go back and connect via Puter.js tutorial.
+    const backBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Back'),
+    );
+    await act(async () => {
+      backBtn?.click();
+      await flushAsync();
+    });
+    const puterBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Connect with Puter.js'),
+    );
+    await act(async () => {
+      puterBtn?.click();
+      await flushAsync();
+    });
+    const puterProceed = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Go to Puter & Sign In'),
+    );
+    await act(async () => {
+      puterProceed?.click();
+      await flushAsync();
+    });
+    expect(signInPuterFn).toHaveBeenCalledTimes(1);
+    expect(onConnected).toHaveBeenCalledTimes(1);
+    expect((await getProviderSettings()).activeProvider).toBe('puter');
+
+    // SettingsView persists edited Gemini model into storage.local.
+    await saveProviderSettings({
+      activeProvider: 'gemini',
+      gemini: { apiKey: 'AIza-1', model: DEFAULT_MODELS.gemini },
+    });
+    await act(async () => {
+      root.render(
+        <SettingsView
+          onClose={vi.fn()}
+          clearCacheFn={vi.fn().mockResolvedValue(undefined)}
+          listPuterModelsFn={vi.fn().mockResolvedValue(['gemini-3.5-flash-lite'])}
+        />,
+      );
+      await flushAsync();
+    });
+    const modelInput = container.querySelector('#gm-model') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(modelInput, 'gemini-3.1-flash-lite');
+      await flushAsync();
+    });
+    expect((await getProviderSettings()).gemini?.model).toBe('gemini-3.1-flash-lite');
+  });
 });

@@ -431,4 +431,93 @@ describe('Side Panel App user journeys', () => {
     });
     expect(container.textContent).toContain('Main Window Video Updated');
   });
+
+  it('renders ERROR state with Retry sending RETRY_VIDEO, PROCESSING progress with partial verdicts, and IDLE video title with Check button', async () => {
+    await saveProviderSettings({
+      activeProvider: 'gemini',
+      gemini: { apiKey: 'AIza-1', model: DEFAULT_MODELS.gemini },
+    });
+
+    const retryRequests: unknown[] = [];
+    fakeBrowser.runtime.onMessage.addListener((msg: unknown) => {
+      if (isRuntimeMessage(msg) && msg.type === 'RETRY_VIDEO') {
+        retryRequests.push(msg);
+        return Promise.resolve({ ok: true });
+      }
+      return undefined;
+    });
+
+    // ERROR state with partial verdicts and Retry button.
+    tabStates.set(1, {
+      videoId: 'vid-err',
+      title: 'Overloaded Video',
+      durationSec: 200,
+      currentTimeSec: 15,
+      theme: 'dark',
+      status: { state: 'ERROR', detail: 'Temporary 503 error.' },
+      verdicts: [SAMPLE_VERDICTS[0]!],
+    });
+    await act(async () => {
+      root.render(<App />);
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('Could not finish checking this video');
+    expect(container.textContent).toContain('Temporary 503 error.');
+    expect(container.textContent).toContain('Claim one is true.');
+
+    const retryBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Retry',
+    ) as HTMLButtonElement | undefined;
+    await act(async () => {
+      retryBtn?.click();
+      await flushAsync();
+    });
+    expect(retryRequests).toEqual([{ type: 'RETRY_VIDEO', videoId: 'vid-err' }]);
+
+    // PROCESSING state displays progress alongside partial verdicts.
+    await act(async () => {
+      await fakeBrowser.runtime.onMessage.trigger(
+        {
+          type: 'STATE_BROADCAST',
+          tabId: 1,
+          snapshot: {
+            videoId: 'vid-err',
+            title: 'Overloaded Video',
+            durationSec: 200,
+            currentTimeSec: 15,
+            theme: 'dark',
+            status: { state: 'PROCESSING', checkedUpToSec: 90, totalDurationSec: 200 },
+            verdicts: [SAMPLE_VERDICTS[0]!],
+          },
+        },
+        {},
+      );
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('Checking… Checked 0:00–01:30');
+    expect(container.textContent).toContain('Claim one is true.');
+
+    // IDLE state with a detected video shows the title and Check this video button.
+    await act(async () => {
+      await fakeBrowser.runtime.onMessage.trigger(
+        {
+          type: 'STATE_BROADCAST',
+          tabId: 1,
+          snapshot: {
+            videoId: 'vid-idle',
+            title: 'Ready To Check Video',
+            durationSec: 300,
+            currentTimeSec: 0,
+            theme: 'dark',
+            status: { state: 'IDLE' },
+            verdicts: [],
+          },
+        },
+        {},
+      );
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('Ready To Check Video');
+    expect(container.textContent).toContain('Check this video');
+  });
 });
