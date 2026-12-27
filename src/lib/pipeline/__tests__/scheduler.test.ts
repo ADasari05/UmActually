@@ -300,4 +300,116 @@ describe('Verification scheduler user journeys', () => {
     });
     expect(callLlm).not.toHaveBeenCalled();
   });
+
+  it('stops emitting updates and skips persistence when cancelVideo is called mid-flight', async () => {
+    const updates: VerificationJobUpdate[] = [];
+    let resolveStageA!: (value: {
+      text: string;
+      providerUsed: 'gemini';
+      modelUsed: string;
+    }) => void;
+
+    const scheduler = createVerificationScheduler({
+      callLlm: async () =>
+        new Promise((resolve) => {
+          resolveStageA = resolve;
+        }),
+      retrieveEvidence: async () => new Map(),
+      getCachedVideo: (id) => getCachedVideo(id, store),
+      saveBlockVerdicts: (id, idx, v) => saveVideoBlockVerdicts(id, idx, v, 1000, store),
+      onUpdate: (u) => updates.push(u),
+    });
+
+    const runPromise = scheduler.startVideo({
+      videoId: 'vid-cancel',
+      title: 'Cancelled Video',
+      durationSec: 300,
+      segments: [{ startSec: 10, durationSec: 5, text: 'Claim cancelled mid-flight.' }],
+    });
+
+    await new Promise((r) => setTimeout(r, 0));
+    const updatesBeforeCancel = updates.length;
+    scheduler.cancelVideo('vid-cancel');
+
+    resolveStageA({
+      text: JSON.stringify({
+        claims: [
+          {
+            startSec: 10,
+            endSec: 15,
+            claimText: 'Should never persist.',
+            category: 'evergreen',
+            searchQueries: ['cancel'],
+          },
+        ],
+      }),
+      providerUsed: 'gemini',
+      modelUsed: 'gemini-3.5-flash-lite',
+    });
+
+    await runPromise;
+    expect(updates).toHaveLength(updatesBeforeCancel);
+    expect(await getCachedVideo('vid-cancel', store)).toBeNull();
+  });
+
+  it('preserves batch 1 verdicts when Stage B batch 2 hits RATE_LIMITED and leaves block uncached for retry', async () => {
+    const updates: VerificationJobUpdate[] = [];
+    let stageBCalls = 0;
+
+    const scheduler = createVerificationScheduler({
+      callLlm: async ({ userPrompt }) => {
+        if (userPrompt.includes('Transcript:')) {
+          const claims = Array.from({ length: 14 }, (_, idx) => ({
+            startSec: 10 + idx * 5,
+            endSec: 14 + idx * 5,
+            claimText: `Fact ${idx + 1}`,
+            category: 'current_event',
+            searchQueries: [`fact ${idx + 1}`],
+          }));
+          return {
+            text: JSON.stringify({ claims }),
+            providerUsed: 'openrouter',
+            modelUsed: 'openrouter/free',
+          };
+        }
+        stageBCalls += 1;
+        if (stageBCalls === 1) {
+          const marker = 'Claims and retrieved evidence:\n';
+          const batch = JSON.parse(
+            userPrompt.slice(userPrompt.indexOf(marker) + marker.length),
+          ) as Array<{ id: string }>;
+          return {
+            text: JSON.stringify({
+              verdicts: batch.map((c) => ({
+                id: c.id,
+                verdict: 'true',
+                explanation: 'Verified in batch 1.',
+                sourceUrls: [],
+              })),
+            }),
+            providerUsed: 'openrouter',
+            modelUsed: 'openrouter/free',
+          };
+        }
+        throw new ProviderError('openrouter', 'RATE_LIMITED', 'Quota hit on batch 2.', 429);
+      },
+      retrieveEvidence: async () => new Map(),
+      getCachedVideo: (id) => getCachedVideo(id, store),
+      saveBlockVerdicts: (id, idx, v) => saveVideoBlockVerdicts(id, idx, v, 1000, store),
+      onUpdate: (u) => updates.push(u),
+    });
+
+    await scheduler.startVideo({
+      videoId: 'vid-mid-limit',
+      title: 'Mid-Batch Limit',
+      durationSec: 300,
+      segments: [{ startSec: 10, durationSec: 5, text: 'Dense block hitting limit.' }],
+    });
+
+    const last = updates[updates.length - 1];
+    expect(last?.status.state).toBe('RATE_LIMITED');
+    expect(last?.verdicts).toHaveLength(10);
+    // Block 0 is not marked complete in cache so retrying re-checks it cleanly.
+    expect(await getCachedVideo('vid-mid-limit', store)).toBeNull();
+  });
 });

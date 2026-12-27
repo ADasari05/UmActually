@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PlayerToast from '@/components/PlayerToast';
 import TimelineMarkers from '@/components/TimelineMarkers';
 import type { FactCheckVerdict } from '@/lib/types';
-import { computeMarkerPositionPct, findActiveVerdictAtTime } from '@/lib/youtube/overlay';
+import {
+  computeMarkerPositionPct,
+  findActiveVerdictAtTime,
+  truncateClaim,
+} from '@/lib/youtube/overlay';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -109,5 +113,29 @@ describe('YouTube overlay markers and toast', () => {
       vi.advanceTimersByTime(6000);
     });
     expect(onDismiss).toHaveBeenCalledTimes(2);
+  });
+
+  it('truncates long claims cleanly, applies subtle style to unverified markers, and hides when durationSec <= 0', async () => {
+    expect(truncateClaim('  Short claim  ', 20)).toBe('Short claim');
+    expect(truncateClaim('One two three four five six', 14)).toBe('One two three…');
+
+    await act(async () => {
+      root.render(
+        <TimelineMarkers verdicts={[SAMPLE_VERDICT]} durationSec={0} onSelect={vi.fn()} />,
+      );
+    });
+    expect(container.querySelector('.ua-markers-track')).toBeNull();
+
+    const unverified: FactCheckVerdict = {
+      ...SAMPLE_VERDICT,
+      id: 'v-unv',
+      verdict: 'unverified',
+    };
+    await act(async () => {
+      root.render(
+        <TimelineMarkers verdicts={[unverified]} durationSec={240} onSelect={vi.fn()} />,
+      );
+    });
+    expect(container.querySelector('.ua-marker-subtle')).not.toBeNull();
   });
 });
