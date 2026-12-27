@@ -1,9 +1,54 @@
 import { DEFAULT_MODELS } from '@/lib/storage/settings';
-import { ProviderError, type LlmJsonRequest, type LlmJsonResponse } from './types';
+import {
+  ProviderError,
+  type GroundingSource,
+  type LlmJsonRequest,
+  type LlmJsonResponse,
+} from './types';
 
 export const GEMINI_PRESET_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'] as const;
+export const GEMINI_TIMEOUT_MS = 28_000;
+export const GEMINI_MAX_OUTPUT_TOKENS = 4096;
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+interface GeminiGroundingChunk {
+  web?: {
+    uri?: unknown;
+    title?: unknown;
+  };
+}
+
+function extractGroundingSources(chunks: unknown): GroundingSource[] {
+  if (!Array.isArray(chunks)) return [];
+  const seen = new Set<string>();
+  const sources: GroundingSource[] = [];
+
+  for (const raw of chunks as GeminiGroundingChunk[]) {
+    const uri = typeof raw?.web?.uri === 'string' ? raw.web.uri.trim() : '';
+    if (!uri) continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(uri);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+    const normalized = parsed.toString();
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+
+    const rawTitle = typeof raw?.web?.title === 'string' ? raw.web.title.trim() : '';
+    const hostname = parsed.hostname.replace(/^www\./, '');
+    sources.push({
+      title: rawTitle || hostname,
+      publisher: rawTitle || hostname,
+      url: normalized,
+    });
+  }
+
+  return sources;
+}
 
 export async function validateGeminiApiKey(
   apiKey: string,
@@ -45,92 +90,146 @@ export async function callGeminiChat(
   apiKey: string,
   request: LlmJsonRequest,
   fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = GEMINI_TIMEOUT_MS,
 ): Promise<LlmJsonResponse> {
   const model = request.model?.trim() || DEFAULT_MODELS.gemini;
   const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`;
+  let useWebSearch = Boolean(request.enableWebSearch);
 
-  let response: Response;
-  try {
-    response = await fetchImpl(endpoint, {
-      method: 'POST',
-      signal: request.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey.trim(),
-      },
-      body: JSON.stringify({
-        system_instruction: {
-          parts: [{ text: request.systemPrompt }],
-        },
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: request.userPrompt }],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
-      }),
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') throw err;
-    throw new ProviderError(
-      'gemini',
-      'NETWORK_ERROR',
-      err instanceof Error ? err.message : 'Network error calling Google AI Studio.',
-    );
-  }
-
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const suffix = errorText.slice(0, 180).trim();
-    if (response.status === 429) {
-      throw new ProviderError(
-        'gemini',
-        'RATE_LIMITED',
-        suffix || 'Google AI Studio free-tier rate limit reached.',
-        429,
-      );
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0.1,
+      maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
+    };
+    if (!useWebSearch) {
+      generationConfig.responseMimeType = 'application/json';
     }
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
+
+    const bodyPayload: Record<string, unknown> = {
+      system_instruction: {
+        parts: [{ text: request.systemPrompt }],
+      },
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: request.userPrompt }],
+        },
+      ],
+      generationConfig,
+    };
+    if (useWebSearch) {
+      bodyPayload.tools = [{ google_search: {} }];
+    }
+
+    const controller = new AbortController();
+    const onExternalAbort = (): void => controller.abort();
+    if (request.signal) {
+      if (request.signal.aborted) {
+        controller.abort();
+      } else {
+        request.signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    let response: Response;
+    try {
+      response = await fetchImpl(endpoint, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey.trim(),
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+    } catch (err) {
+      if (request.signal?.aborted) throw err;
+      if (controller.signal.aborted) {
+        throw new ProviderError('gemini', 'UNAVAILABLE', 'Google AI Studio request timed out.');
+      }
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
       throw new ProviderError(
         'gemini',
-        'AUTH_ERROR',
-        suffix || 'Google AI Studio API key was rejected.',
+        'NETWORK_ERROR',
+        err instanceof Error ? err.message : 'Network error calling Google AI Studio.',
+      );
+    } finally {
+      clearTimeout(timeoutId);
+      request.signal?.removeEventListener('abort', onExternalAbort);
+    }
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '');
+      const suffix = errorText.slice(0, 180).trim();
+      // Fall back to standard JSON mode if a selected Gemini model rejects google_search tool.
+      if (
+        response.status === 400 &&
+        useWebSearch &&
+        attempt === 1 &&
+        /google_search|tool/i.test(suffix)
+      ) {
+        useWebSearch = false;
+        continue;
+      }
+      if (response.status === 429) {
+        throw new ProviderError(
+          'gemini',
+          'RATE_LIMITED',
+          suffix || 'Google AI Studio free-tier rate limit reached.',
+          429,
+        );
+      }
+      if (response.status === 400 || response.status === 401 || response.status === 403) {
+        throw new ProviderError(
+          'gemini',
+          'AUTH_ERROR',
+          suffix || 'Google AI Studio API key was rejected.',
+          response.status,
+        );
+      }
+      throw new ProviderError(
+        'gemini',
+        'UNAVAILABLE',
+        `Google AI Studio error (${response.status})${suffix ? `: ${suffix}` : ''}`,
         response.status,
       );
     }
-    throw new ProviderError(
-      'gemini',
-      'UNAVAILABLE',
-      `Google AI Studio error (${response.status})${suffix ? `: ${suffix}` : ''}`,
-      response.status,
-    );
+
+    const data = (await response.json()) as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{ text?: unknown }>;
+        };
+        groundingMetadata?: {
+          groundingChunks?: unknown;
+        };
+      }>;
+    };
+
+    const candidate = data.candidates?.[0];
+    const parts = candidate?.content?.parts ?? [];
+    const text = parts
+      .map((part) => (typeof part.text === 'string' ? part.text : ''))
+      .join('')
+      .trim();
+
+    if (!text) {
+      throw new ProviderError(
+        'gemini',
+        'UNAVAILABLE',
+        'Google AI Studio returned an empty response.',
+      );
+    }
+
+    const groundingSources = extractGroundingSources(candidate?.groundingMetadata?.groundingChunks);
+    return {
+      text,
+      providerUsed: 'gemini',
+      modelUsed: model,
+      ...(groundingSources.length > 0 ? { groundingSources } : {}),
+    };
   }
 
-  const data = (await response.json()) as {
-    candidates?: Array<{
-      content?: {
-        parts?: Array<{ text?: unknown }>;
-      };
-    }>;
-  };
-
-  const parts = data.candidates?.[0]?.content?.parts ?? [];
-  const text = parts
-    .map((part) => (typeof part.text === 'string' ? part.text : ''))
-    .join('')
-    .trim();
-
-  if (!text) {
-    throw new ProviderError('gemini', 'UNAVAILABLE', 'Google AI Studio returned an empty response.');
-  }
-
-  return {
-    text,
-    providerUsed: 'gemini',
-    modelUsed: model,
-  };
+  throw new ProviderError('gemini', 'UNAVAILABLE', 'Google AI Studio returned an empty response.');
 }

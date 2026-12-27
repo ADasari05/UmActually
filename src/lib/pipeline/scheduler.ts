@@ -135,13 +135,14 @@ export function createVerificationScheduler(deps: SchedulerDeps): VerificationSc
       if (job.cancelled) return;
 
       const stageBPrompt = buildStageBPrompt(claims, evidenceMap, job.title);
-      const stageBRes = await deps.callLlm(stageBPrompt);
+      const stageBRes = await deps.callLlm({ ...stageBPrompt, enableWebSearch: true });
       if (job.cancelled) return;
 
       const newVerdicts = parseStageBResponse(stageBRes.text, {
         videoId: job.videoId,
         claims,
         evidenceByClaimId: evidenceMap,
+        groundingSources: stageBRes.groundingSources,
         providerUsed: stageBRes.providerUsed,
         modelUsed: stageBRes.modelUsed,
       });

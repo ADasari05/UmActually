@@ -39,46 +39,59 @@ describe('Verification scheduler user journeys', () => {
       ]),
     );
 
-    const callLlm = vi.fn().mockImplementation(async ({ userPrompt }: { userPrompt: string }) => {
-      if (userPrompt.includes('Transcript:') && userPrompt.includes('Mars')) {
-        return {
-          text: JSON.stringify({
-            claims: [
-              {
-                startSec: 10,
-                endSec: 16,
-                claimText: 'Mars is the fourth planet.',
-                category: 'evergreen',
-                searchQueries: ['Mars planet'],
-              },
-            ],
-          }),
-          providerUsed: 'openrouter' as const,
-          modelUsed: 'openrouter/free',
-        };
-      }
-      if (userPrompt.includes('Transcript:')) {
-        return {
-          text: JSON.stringify({ claims: [] }),
-          providerUsed: 'openrouter' as const,
-          modelUsed: 'openrouter/free',
-        };
-      }
-      return {
-        text: JSON.stringify({
-          verdicts: [
-            {
-              id: 'b0-c1',
-              verdict: 'true',
-              explanation: 'Confirmed by Wikipedia.',
-              sourceUrls: ['https://en.wikipedia.org/wiki/Mars'],
-            },
-          ],
-        }),
-        providerUsed: 'openrouter' as const,
-        modelUsed: 'openrouter/free',
-      };
-    });
+    const callLlm = vi
+      .fn()
+      .mockImplementation(
+        async ({
+          userPrompt,
+          enableWebSearch,
+        }: {
+          userPrompt: string;
+          enableWebSearch?: boolean;
+        }) => {
+          if (userPrompt.includes('Transcript:') && userPrompt.includes('Mars')) {
+            expect(enableWebSearch).toBeUndefined();
+            return {
+              text: JSON.stringify({
+                claims: [
+                  {
+                    startSec: 10,
+                    endSec: 16,
+                    claimText: 'Mars is the fourth planet.',
+                    category: 'evergreen',
+                    searchQueries: ['Mars planet'],
+                  },
+                ],
+              }),
+              providerUsed: 'openrouter' as const,
+              modelUsed: 'openrouter/free',
+            };
+          }
+          if (userPrompt.includes('Transcript:')) {
+            expect(enableWebSearch).toBeUndefined();
+            return {
+              text: JSON.stringify({ claims: [] }),
+              providerUsed: 'openrouter' as const,
+              modelUsed: 'openrouter/free',
+            };
+          }
+          expect(enableWebSearch).toBe(true);
+          return {
+            text: JSON.stringify({
+              verdicts: [
+                {
+                  id: 'b0-c1',
+                  verdict: 'true',
+                  explanation: 'Confirmed by Wikipedia.',
+                  sourceUrls: ['https://en.wikipedia.org/wiki/Mars'],
+                },
+              ],
+            }),
+            providerUsed: 'openrouter' as const,
+            modelUsed: 'openrouter/free',
+          };
+        },
+      );
 
     const scheduler = createVerificationScheduler({
       callLlm,

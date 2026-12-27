@@ -156,6 +156,54 @@ describe('Stage A/B prompts and defensive JSON parsing', () => {
       'Trade News',
     );
     expect(stageB.userPrompt).toContain('Sun, 27 Dec 2026 12:00:00 GMT');
-    expect(stageB.systemPrompt).toContain('"true": corroborating reputable news');
+    expect(stageB.systemPrompt).toContain('reliable established factual knowledge');
+  });
+
+  it('attaches matching live groundingSources when model relies on search grounding', () => {
+    const claim: ExtractedClaim = {
+      id: 'b0-c1',
+      startSec: 20,
+      endSec: 28,
+      claimText: 'Auto industry took a $103 billion hit from tariffs.',
+      category: 'current_event',
+      searchQueries: ['auto industry 103 billion tariffs'],
+    };
+
+    const verdicts = parseStageBResponse(
+      JSON.stringify({
+        verdicts: [
+          {
+            id: 'b0-c1',
+            verdict: 'true',
+            explanation: 'Multiple reports cite the $103 billion tariff impact.',
+            sourceUrls: [],
+          },
+        ],
+      }),
+      {
+        videoId: 'vid-auto',
+        claims: [claim],
+        evidenceByClaimId: new Map(),
+        groundingSources: [
+          {
+            title: 'Auto industry tariff impact hits $103 billion',
+            publisher: 'Reuters',
+            url: 'https://www.reuters.com/auto-tariffs',
+          },
+        ],
+        providerUsed: 'gemini',
+        modelUsed: 'gemini-3.5-flash-lite',
+        checkedAt: 9000,
+      },
+    );
+
+    expect(verdicts[0]?.verdict).toBe('true');
+    expect(verdicts[0]?.sources).toEqual([
+      {
+        title: 'Auto industry tariff impact hits $103 billion',
+        publisher: 'Reuters',
+        url: 'https://www.reuters.com/auto-tariffs',
+      },
+    ]);
   });
 });

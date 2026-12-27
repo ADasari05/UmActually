@@ -1,16 +1,24 @@
 import type { ProviderId } from '@/lib/types';
 
+export interface GroundingSource {
+  title: string;
+  publisher: string;
+  url: string;
+}
+
 export interface LlmJsonRequest {
   systemPrompt: string;
   userPrompt: string;
   model?: string;
   signal?: AbortSignal;
+  enableWebSearch?: boolean;
 }
 
 export interface LlmJsonResponse {
   text: string;
   providerUsed: ProviderId;
   modelUsed: string;
+  groundingSources?: GroundingSource[];
 }
 
 export type ProviderErrorCode =
