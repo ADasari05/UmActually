@@ -1,7 +1,8 @@
 import { createStore, del, get, keys, set, type UseStore } from 'idb-keyval';
 import type { FactCheckVerdict } from '@/lib/types';
 
-export const VIDEO_KEY_PREFIX = 'video:';
+// Bump prefix to v2 to invalidate stale 10k-char block caches cleanly.
+export const VIDEO_KEY_PREFIX = 'video:v2:';
 export const RSS_KEY_PREFIX = 'rss:';
 
 export interface CachedVideoEntry {

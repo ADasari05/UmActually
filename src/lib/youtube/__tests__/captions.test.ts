@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_MAX_BLOCK_CHARS,
   buildJson3CaptionUrl,
   chunkCaptionSegments,
   extractPlayerResponseFromHtml,
@@ -197,6 +198,21 @@ describe('YouTube captions utilities', () => {
     expect(findBlockIndexForTime(blocks, targetBlock.startSec + 1)).toBe(targetBlock.blockIndex);
     expect(findBlockIndexForTime(blocks, 9999)).toBe(blocks[blocks.length - 1]!.blockIndex);
     expect(findBlockIndexForTime([], 50)).toBe(0);
+  });
+
+  it('defaults maxBlockChars to 3000 and splits a dense 7.5-minute transcript into sequential blocks', () => {
+    expect(DEFAULT_MAX_BLOCK_CHARS).toBe(3_000);
+    // ~9,500 chars across 7.5 minutes (450s)
+    const dense = Array.from({ length: 150 }, (_, idx) => ({
+      startSec: idx * 3,
+      durationSec: 3,
+      text: 'The trade truce extension affects tariffs and manufacturing output.',
+    }));
+
+    const blocks = chunkCaptionSegments(dense);
+    expect(blocks.length).toBeGreaterThanOrEqual(3);
+    expect(blocks.every((b, idx) => b.blockIndex === idx)).toBe(true);
+    expect(blocks.every((b) => b.formattedText.length <= DEFAULT_MAX_BLOCK_CHARS)).toBe(true);
   });
 
   it('parses YouTube transcript timestamp labels into seconds', () => {

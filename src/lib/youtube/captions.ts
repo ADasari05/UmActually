@@ -2,7 +2,7 @@ import type { CaptionSegment } from '@/lib/types';
 
 export const NO_CAPTIONS_MESSAGE = 'live transcriptless fact checking coming soon!' as const;
 export const DEFAULT_BLOCK_DURATION_SEC = 900;
-export const DEFAULT_MAX_BLOCK_CHARS = 10_000;
+export const DEFAULT_MAX_BLOCK_CHARS = 3_000;
 
 export const YT_BRIDGE_REQUEST_EVENT = 'umactually:get-player-response';
 export const YT_BRIDGE_RESPONSE_EVENT = 'umactually:player-response';
