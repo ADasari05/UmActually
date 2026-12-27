@@ -15,7 +15,10 @@ describe('Wikipedia and Wikidata adapter', () => {
             query: {
               search: [
                 { title: 'Mercury', snippet: 'Mercury disambig' },
-                { title: 'Mercury (planet)', snippet: 'Smallest planet' },
+                {
+                  title: 'Mercury (planet)',
+                  snippet: 'Orbital period is 87.97 Earth days around the Sun.',
+                },
               ],
             },
           }),
@@ -42,6 +45,10 @@ describe('Wikipedia and Wikidata adapter', () => {
       publisher: 'Wikipedia',
       url: 'https://en.wikipedia.org/wiki/Mercury_(planet)',
     });
+    expect(snippets[0]?.snippet).toContain('Orbital period is 87.97 Earth days');
+    expect(
+      (fetchImpl.mock.calls[0]?.[1]?.headers as Record<string, string>)['Api-User-Agent'],
+    ).toContain('UmActually');
   });
 
   it('parses Wikidata entities and handles partial network failures safely', async () => {

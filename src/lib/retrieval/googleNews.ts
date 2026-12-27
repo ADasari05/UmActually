@@ -4,6 +4,33 @@ import type { EvidenceSnippet } from '@/lib/types';
 export const FACT_CHECK_SITES_QUERY =
   '(site:snopes.com OR site:politifact.com OR site:factcheck.org OR site:apnews.com/hub/ap-fact-check OR site:reuters.com/fact-check)';
 
+export const RSS_FETCH_TIMEOUT_MS = 6_000;
+
+export async function fetchWithTimeout(
+  url: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number = RSS_FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function sanitizeSearchQuery(query: string, maxWords?: number): string {
+  const cleaned = query
+    .replace(/\b(?:site|inurl|intitle|filetype):[^\s)]+/gi, ' ')
+    .replace(/\b(?:OR|AND)\b/g, ' ')
+    .replace(/["'()[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!maxWords) return cleaned;
+  return cleaned.split(' ').filter(Boolean).slice(0, maxWords).join(' ');
+}
+
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
@@ -75,7 +102,7 @@ export function parseGoogleNewsRss(
       title,
       publisher: source || 'Google News',
       publishedAt: pubDate || undefined,
-      snippet: (description && description !== rawTitle ? description : title).slice(0, 280),
+      snippet: (description && description !== rawTitle ? description : title).slice(0, 500),
       url: link,
     });
 
@@ -99,10 +126,10 @@ export async function fetchGoogleNewsEvidence(
   fetchImpl: typeof fetch = fetch,
   maxItems: number = 5,
 ): Promise<EvidenceSnippet[]> {
-  const trimmed = query.trim();
-  if (!trimmed) return [];
+  const cleaned = sanitizeSearchQuery(query, 8);
+  if (!cleaned) return [];
 
-  const response = await fetchImpl(buildGoogleNewsRssUrl(trimmed));
+  const response = await fetchWithTimeout(buildGoogleNewsRssUrl(cleaned), fetchImpl);
   if (!response.ok) return [];
   const xml = await response.text();
   return parseGoogleNewsRss(xml, 'google_news', maxItems);
@@ -113,11 +140,11 @@ export async function fetchFactCheckNewsEvidence(
   fetchImpl: typeof fetch = fetch,
   maxItems: number = 4,
 ): Promise<EvidenceSnippet[]> {
-  const trimmed = query.trim();
-  if (!trimmed) return [];
+  const cleaned = sanitizeSearchQuery(query, 6);
+  if (!cleaned) return [];
 
-  const scopedQuery = `${trimmed} ${FACT_CHECK_SITES_QUERY}`;
-  const response = await fetchImpl(buildGoogleNewsRssUrl(scopedQuery));
+  const scopedQuery = `${cleaned} ${FACT_CHECK_SITES_QUERY}`;
+  const response = await fetchWithTimeout(buildGoogleNewsRssUrl(scopedQuery), fetchImpl);
   if (!response.ok) return [];
   const xml = await response.text();
   return parseGoogleNewsRss(xml, 'fact_check_rss', maxItems);

@@ -110,4 +110,52 @@ describe('Stage A/B prompts and defensive JSON parsing', () => {
       ],
     });
   });
+
+  it('uses raw integer seconds in Stage A, accepts snake_case timestamps, and includes publishedAt in Stage B', () => {
+    const block: TranscriptBlock = {
+      blockIndex: 0,
+      startSec: 360,
+      endSec: 420,
+      segments: [{ startSec: 366, durationSec: 4, text: 'US and China extended the truce.' }],
+      formattedText: '[06:06] US and China extended the truce.',
+    };
+
+    const stageA = buildStageAPrompt(block, 'Trade News');
+    expect(stageA.userPrompt).toContain('[366s] US and China extended the truce.');
+    expect(stageA.userPrompt).not.toContain('[06:06]');
+    expect(stageA.systemPrompt).toContain('NOT MM:SS or MMSS');
+
+    const parsed = parseStageAResponse(
+      JSON.stringify({
+        claims: [
+          {
+            start_sec: 366,
+            end_sec: 372,
+            claimText: 'US and China extended the truce.',
+            category: 'current_event',
+            searchQueries: ['US China trade truce'],
+          },
+        ],
+      }),
+      block,
+    );
+    expect(parsed[0]?.startSec).toBe(366);
+    expect(parsed[0]?.endSec).toBe(372);
+
+    const snippetWithDate: EvidenceSnippet = {
+      sourceType: 'google_news',
+      title: 'US and China extend trade truce',
+      publisher: 'Reuters',
+      publishedAt: 'Sun, 27 Dec 2026 12:00:00 GMT',
+      snippet: 'US and China extend trade truce for six months.',
+      url: 'https://news.google.com/articles/truce',
+    };
+    const stageB = buildStageBPrompt(
+      parsed,
+      new Map([[parsed[0]!.id, [snippetWithDate]]]),
+      'Trade News',
+    );
+    expect(stageB.userPrompt).toContain('Sun, 27 Dec 2026 12:00:00 GMT');
+    expect(stageB.systemPrompt).toContain('"true": corroborating reputable news');
+  });
 });

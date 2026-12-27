@@ -1,7 +1,11 @@
 import type { UseStore } from 'idb-keyval';
 import { getCachedRss, setCachedRss } from '@/lib/storage/cache';
 import type { EvidenceSnippet } from '@/lib/types';
-import { fetchFactCheckNewsEvidence, parseGoogleNewsRss } from './googleNews';
+import {
+  fetchFactCheckNewsEvidence,
+  fetchWithTimeout,
+  parseGoogleNewsRss,
+} from './googleNews';
 
 export interface FactCheckFeedConfig {
   id: string;
@@ -90,7 +94,7 @@ export async function loadFactCheckFeedItems(
   if (cached) return cached;
 
   try {
-    const response = await fetchImpl(feed.url);
+    const response = await fetchWithTimeout(feed.url, fetchImpl);
     if (!response.ok) return [];
     const xml = await response.text();
     const parsed = parseGoogleNewsRss(xml, 'fact_check_rss', 30).map((item) => ({
@@ -139,5 +143,6 @@ export async function fetchFactCheckRssEvidence(
   }
 
   const matchedDirect = matchFactCheckRssItems(query, allDirect, 3);
-  return [...matchedDirect, ...scopedNews];
+  const matchedScoped = matchFactCheckRssItems(query, scopedNews, 3);
+  return [...matchedDirect, ...matchedScoped];
 }
