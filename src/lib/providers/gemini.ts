@@ -9,6 +9,27 @@ import {
 export const GEMINI_PRESET_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'] as const;
 export const GEMINI_TIMEOUT_MS = 28_000;
 export const GEMINI_MAX_OUTPUT_TOKENS = 4096;
+export const GEMINI_RETRY_DELAYS_MS = [1_000, 2_500] as const;
+
+const TRANSIENT_STATUS_CODES: ReadonlySet<number> = new Set([500, 502, 503, 504]);
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(id);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    const id = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
@@ -115,13 +136,16 @@ export async function callGeminiChat(
   request: LlmJsonRequest,
   fetchImpl: typeof fetch = fetch,
   timeoutMs: number = GEMINI_TIMEOUT_MS,
+  retryDelaysMs: readonly number[] = GEMINI_RETRY_DELAYS_MS,
 ): Promise<LlmJsonResponse> {
   const trimmedKey = apiKey.trim();
   const model = request.model?.trim() || DEFAULT_MODELS.gemini;
   const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`;
   let useWebSearch = Boolean(request.enableWebSearch) && !groundingBlockedKeys.has(trimmedKey);
+  let groundingFallbackUsed = false;
+  let transientRetries = 0;
 
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  while (true) {
     const generationConfig: Record<string, unknown> = {
       temperature: 0.1,
       maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
@@ -190,12 +214,18 @@ export async function callGeminiChat(
       // Fall back to standard JSON mode if google_search is unsupported (400) or gated/exhausted (429).
       if (
         useWebSearch &&
-        attempt === 1 &&
+        !groundingFallbackUsed &&
         (response.status === 429 ||
           (response.status === 400 && /google_search|tool/i.test(suffix)))
       ) {
         groundingBlockedKeys.add(trimmedKey);
         useWebSearch = false;
+        groundingFallbackUsed = true;
+        continue;
+      }
+      if (TRANSIENT_STATUS_CODES.has(response.status) && transientRetries < retryDelaysMs.length) {
+        await sleepWithSignal(retryDelaysMs[transientRetries]!, request.signal);
+        transientRetries += 1;
         continue;
       }
       if (response.status === 429) {
@@ -256,6 +286,4 @@ export async function callGeminiChat(
       ...(groundingSources.length > 0 ? { groundingSources } : {}),
     };
   }
-
-  throw new ProviderError('gemini', 'UNAVAILABLE', 'Google AI Studio returned an empty response.');
 }
