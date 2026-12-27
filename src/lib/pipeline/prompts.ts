@@ -25,25 +25,7 @@ const VALID_VERDICTS: ReadonlySet<string> = new Set<VerdictType>([
   'unverified',
 ]);
 
-function extractBalancedJson(text: string): string | null {
-  const firstObj = text.indexOf('{');
-  const firstArr = text.indexOf('[');
-  let start = -1;
-  let openChar = '';
-  let closeChar = '';
-
-  if (firstObj !== -1 && (firstArr === -1 || firstObj < firstArr)) {
-    start = firstObj;
-    openChar = '{';
-    closeChar = '}';
-  } else if (firstArr !== -1) {
-    start = firstArr;
-    openChar = '[';
-    closeChar = ']';
-  } else {
-    return null;
-  }
-
+function extractBalancedFrom(text: string, start: number, openChar: string, closeChar: string): string | null {
   let depth = 0;
   let inString = false;
   let escaped = false;
@@ -74,6 +56,14 @@ function extractBalancedJson(text: string): string | null {
   return null;
 }
 
+function tryParseJson(candidate: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(candidate) as unknown };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export function extractJsonFromLlmText(rawText: string): unknown {
   const withoutThink = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const unfenced = withoutThink
@@ -81,15 +71,36 @@ export function extractJsonFromLlmText(rawText: string): unknown {
     .replace(/\s*```$/i, '')
     .trim();
 
-  try {
-    return JSON.parse(unfenced) as unknown;
-  } catch {
-    const sliced = extractBalancedJson(withoutThink);
-    if (!sliced) {
-      throw new Error('Could not extract valid JSON from LLM response.');
-    }
-    return JSON.parse(sliced) as unknown;
+  const direct = tryParseJson(unfenced);
+  if (direct.ok) return direct.value;
+
+  // Try every embedded fenced code block (handles prose/citations before or after the block).
+  const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRegex.exec(withoutThink)) !== null) {
+    const inner = match[1]?.trim();
+    if (!inner) continue;
+    const parsedFence = tryParseJson(inner);
+    if (parsedFence.ok) return parsedFence.value;
   }
+
+  // Scan all balanced {...} candidates first so inline [1] citations cannot hijack parsing.
+  for (const [openChar, closeChar] of [
+    ['{', '}'],
+    ['[', ']'],
+  ] as const) {
+    let idx = withoutThink.indexOf(openChar);
+    while (idx !== -1) {
+      const sliced = extractBalancedFrom(withoutThink, idx, openChar, closeChar);
+      if (sliced) {
+        const parsed = tryParseJson(sliced);
+        if (parsed.ok) return parsed.value;
+      }
+      idx = withoutThink.indexOf(openChar, idx + 1);
+    }
+  }
+
+  throw new Error('Could not extract valid JSON from LLM response.');
 }
 
 export function buildStageAPrompt(
@@ -201,6 +212,7 @@ export function buildStageBPrompt(
     'Keep each explanation concise (1-2 neutral sentences).',
     'Cite verbatim URLs from that claim\'s evidence array in sourceUrls whenever retrieved snippets support the verdict (use [] if relying solely on established knowledge with no matching snippet).',
     'Return strict JSON with shape: {"verdicts":[{"id":string,"verdict":"true"|"false"|"misleading"|"unverified","explanation":string,"sourceUrls":string[]}]}',
+    'Output ONLY raw valid JSON matching that schema — no markdown fences, prose, or preamble.',
   ].join('\n');
 
   const payload = claims.map((claim) => ({

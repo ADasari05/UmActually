@@ -412,4 +412,70 @@ describe('Verification scheduler user journeys', () => {
     // Block 0 is not marked complete in cache so retrying re-checks it cleanly.
     expect(await getCachedVideo('vid-mid-limit', store)).toBeNull();
   });
+
+  it('retries Stage B once in strict JSON mode (enableWebSearch: false) when grounded output is non-JSON', async () => {
+    const updates: VerificationJobUpdate[] = [];
+    const stageBFlags: Array<boolean | undefined> = [];
+
+    const scheduler = createVerificationScheduler({
+      callLlm: async ({ userPrompt, enableWebSearch }) => {
+        if (userPrompt.includes('Transcript:')) {
+          return {
+            text: JSON.stringify({
+              claims: [
+                {
+                  startSec: 10,
+                  endSec: 16,
+                  claimText: 'Water boils at 100C.',
+                  category: 'evergreen',
+                  searchQueries: ['water boiling point'],
+                },
+              ],
+            }),
+            providerUsed: 'gemini',
+            modelUsed: 'gemini-3.5-flash-lite',
+          };
+        }
+        stageBFlags.push(enableWebSearch);
+        if (enableWebSearch) {
+          return {
+            text: 'Based on web search, water indeed boils at 100C at sea level.',
+            providerUsed: 'gemini',
+            modelUsed: 'gemini-3.5-flash-lite',
+          };
+        }
+        return {
+          text: JSON.stringify({
+            verdicts: [
+              {
+                id: 'b0-c1',
+                verdict: 'true',
+                explanation: 'Standard boiling point at 1 atm.',
+                sourceUrls: [],
+              },
+            ],
+          }),
+          providerUsed: 'gemini',
+          modelUsed: 'gemini-3.5-flash-lite',
+        };
+      },
+      retrieveEvidence: async () => new Map(),
+      getCachedVideo: (id) => getCachedVideo(id, store),
+      saveBlockVerdicts: (id, idx, v) => saveVideoBlockVerdicts(id, idx, v, 1000, store),
+      onUpdate: (u) => updates.push(u),
+    });
+
+    await scheduler.startVideo({
+      videoId: 'vid-nonjson',
+      title: 'Grounded Non-JSON Test',
+      durationSec: 120,
+      segments: [{ startSec: 10, durationSec: 5, text: 'Water boils at 100C.' }],
+    });
+
+    expect(stageBFlags).toEqual([true, false]);
+    const finalUpdate = updates[updates.length - 1];
+    expect(finalUpdate?.status.state).toBe('READY');
+    expect(finalUpdate?.verdicts).toHaveLength(1);
+    expect(finalUpdate?.verdicts[0]?.verdict).toBe('true');
+  });
 });

@@ -209,4 +209,26 @@ describe('Stage A/B prompts and defensive JSON parsing', () => {
       },
     ]);
   });
+
+  it('extracts JSON embedded after prose and inline [1] citation brackets', () => {
+    const fencedAfterProse = [
+      'Here are the results based on Reuters [1] and AP [2]:',
+      '```json',
+      '{"verdicts":[{"id":"b0-c1","verdict":"true","explanation":"Confirmed.","sourceUrls":[]}]}',
+      '```',
+      'Hope that helps!',
+    ].join('\n');
+    expect(extractJsonFromLlmText(fencedAfterProse)).toEqual({
+      verdicts: [{ id: 'b0-c1', verdict: 'true', explanation: 'Confirmed.', sourceUrls: [] }],
+    });
+
+    const rawAfterCitations =
+      'Summary [source] {not json} -> {"verdicts":[{"id":"b0-c2","verdict":"false","explanation":"Refuted.","sourceUrls":[]}]}';
+    expect(extractJsonFromLlmText(rawAfterCitations)).toEqual({
+      verdicts: [{ id: 'b0-c2', verdict: 'false', explanation: 'Refuted.', sourceUrls: [] }],
+    });
+
+    const stageB = buildStageBPrompt([], new Map(), 'Demo');
+    expect(stageB.systemPrompt).toContain('Output ONLY raw valid JSON');
+  });
 });
