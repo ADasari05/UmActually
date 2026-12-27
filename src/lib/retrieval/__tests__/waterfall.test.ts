@@ -7,6 +7,7 @@ import {
 } from '@/lib/retrieval/factCheckRss';
 import {
   MAX_SNIPPETS_PER_CLAIM,
+  MAX_SNIPPET_CHARS,
   dedupeAndBudgetSnippets,
   retrieveEvidenceForClaim,
   retrieveEvidenceForClaims,
@@ -52,8 +53,8 @@ describe('Fact-Check RSS caching and Option A retrieval waterfall', () => {
     expect(matched[0]?.url).toContain('microwave-water');
   });
 
-  it('deduplicates snippets, prioritizes fact-checks, and caps at 5 snippets <= 280 chars', () => {
-    const longText = 'A'.repeat(400);
+  it('deduplicates snippets, prioritizes fact-checks, and caps at 5 snippets <= MAX_SNIPPET_CHARS', () => {
+    const longText = 'A'.repeat(700);
     const items: EvidenceSnippet[] = [
       { sourceType: 'gdelt', title: 'Story One', publisher: 'A', snippet: longText, url: 'https://a.com/1' },
       { sourceType: 'google_news', title: 'Story One!', publisher: 'B', snippet: 'dup headline', url: 'https://b.com/1' },
@@ -67,7 +68,100 @@ describe('Fact-Check RSS caching and Option A retrieval waterfall', () => {
     const budgeted = dedupeAndBudgetSnippets(items);
     expect(budgeted).toHaveLength(MAX_SNIPPETS_PER_CLAIM);
     expect(budgeted[0]?.sourceType).toBe('fact_check_rss');
-    expect(budgeted.every((s) => s.snippet.length <= 280)).toBe(true);
+    expect(budgeted.every((s) => s.snippet.length <= MAX_SNIPPET_CHARS)).toBe(true);
+  });
+
+  it('filters irrelevant fact-check and wikipedia noise so matching news reaches Stage B', () => {
+    const items: EvidenceSnippet[] = [
+      {
+        sourceType: 'fact_check_rss',
+        title: 'Did Abraham Lincoln challenge a rival to a sword fight?',
+        publisher: 'PolitiFact',
+        snippet: 'History check about Abraham Lincoln.',
+        url: 'https://politifact.com/lincoln',
+      },
+      {
+        sourceType: 'wikipedia',
+        title: 'Massachusetts',
+        publisher: 'Wikipedia',
+        snippet: 'State in New England.',
+        url: 'https://en.wikipedia.org/wiki/Massachusetts',
+      },
+      {
+        sourceType: 'google_news',
+        title: 'US and China agree to six month trade truce extension',
+        publisher: 'Reuters',
+        snippet: 'Trade truce extended until July 10.',
+        url: 'https://news.google.com/trade-truce',
+      },
+    ];
+
+    const ranked = dedupeAndBudgetSnippets(
+      items,
+      5,
+      'US China trade truce extension six months',
+    );
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0]?.url).toBe('https://news.google.com/trade-truce');
+  });
+
+  it('queries Google News on evergreen claims and falls back to searchQueries[1] when hits are sparse', async () => {
+    const seenUrls: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.includes('en.wikipedia.org/w/api.php')) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              search: [
+                { title: 'History of tariffs', snippet: 'Tariffs since 1790' },
+                { title: 'Iran war', snippet: 'Global oil disruption' },
+              ],
+            },
+          }),
+        );
+      }
+      if (url.includes('/page/summary/')) {
+        return new Response(
+          JSON.stringify({
+            title: 'History of tariffs',
+            type: 'standard',
+            extract: 'Tariffs have historically played a role since 1790.',
+          }),
+        );
+      }
+      if (url.includes('news.google.com/rss/search')) {
+        if (url.includes('auto+industry+losses')) {
+          return new Response(
+            `<rss><channel>
+              <item><title>Auto industry faces $103 billion tariff hit - Reuters</title><link>https://news.google.com/auto-1</link><source>Reuters</source></item>
+              <item><title>Automakers tally $103 billion tariff cost - AP</title><link>https://news.google.com/auto-2</link><source>AP</source></item>
+            </channel></rss>`,
+          );
+        }
+        return new Response('<rss><channel></channel></rss>');
+      }
+      return new Response('{}');
+    });
+
+    const claim: ExtractedClaim = {
+      id: 'c-auto',
+      startSec: 100,
+      endSec: 110,
+      claimText: 'The auto industry has taken a $103 billion hit from tariffs.',
+      category: 'evergreen',
+      searchQueries: ['auto tariffs 103 billion', 'auto industry losses 103 billion'],
+    };
+
+    const results = await retrieveEvidenceForClaim(claim, {
+      fetchImpl,
+      cacheStore,
+      feeds: [],
+    });
+    expect(seenUrls.some((u) => u.includes('auto+industry+losses'))).toBe(true);
+    expect(results.some((s) => s.url === 'https://news.google.com/auto-1')).toBe(true);
+    expect(results.some((s) => s.url === 'https://news.google.com/auto-2')).toBe(true);
   });
 
   it('routes evergreen vs viral rumors and stays resilient when upstream endpoints fail', async () => {

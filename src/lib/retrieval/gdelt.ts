@@ -92,7 +92,14 @@ export async function fetchGdeltEvidence(
   url.searchParams.set('sort', 'HybridRel');
 
   try {
-    const response = await fetchImpl(url.toString());
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5_000);
+    let response: Response;
+    try {
+      response = await fetchImpl(url.toString(), { signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
     if (!response.ok) return [];
     const text = (await response.text()).trim();
     if (!text.startsWith('{')) return [];

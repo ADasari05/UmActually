@@ -1,13 +1,33 @@
 import type { EvidenceSnippet } from '@/lib/types';
 
+const WIKI_USER_AGENT = 'UmActually/0.1.0 (https://github.com/ADasari05/UmActually)';
+const WIKI_TIMEOUT_MS = 6_000;
+
 function stripHtml(text: string): string {
   return text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function truncateSnippet(text: string, maxLen: number = 280): string {
+function truncateSnippet(text: string, maxLen: number = 550): string {
   const clean = text.trim();
   if (clean.length <= maxLen) return clean;
   return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number = WIKI_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, {
+      signal: controller.signal,
+      headers: { 'Api-User-Agent': WIKI_USER_AGENT },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function fetchWikipediaEvidence(
@@ -25,7 +45,7 @@ export async function fetchWikipediaEvidence(
   searchUrl.searchParams.set('srlimit', '3');
   searchUrl.searchParams.set('srsearch', trimmed);
 
-  const searchRes = await fetchImpl(searchUrl.toString());
+  const searchRes = await fetchWithTimeout(searchUrl.toString(), fetchImpl);
   if (!searchRes.ok) return [];
 
   const searchJson = (await searchRes.json()) as {
@@ -44,7 +64,7 @@ export async function fetchWikipediaEvidence(
       const summaryUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(
         hit.title.replace(/ /g, '_'),
       )}`;
-      const summaryRes = await fetchImpl(summaryUrl);
+      const summaryRes = await fetchWithTimeout(summaryUrl, fetchImpl);
       if (summaryRes.ok) {
         const data = (await summaryRes.json()) as {
           title?: string;
@@ -55,11 +75,19 @@ export async function fetchWikipediaEvidence(
         if (data.type === 'disambiguation') return null;
         const extract = typeof data.extract === 'string' ? data.extract.trim() : '';
         if (!extract) return null;
+        const hitSnippet = stripHtml(hit.snippet ?? '');
+        const normalizedExtract = extract.toLowerCase();
+        const combined =
+          hitSnippet &&
+          hitSnippet.length >= 20 &&
+          !normalizedExtract.includes(hitSnippet.slice(0, 32).toLowerCase())
+            ? `${extract} … ${hitSnippet}`
+            : extract;
         return {
           sourceType: 'wikipedia',
           title: data.title?.trim() || hit.title,
           publisher: 'Wikipedia',
-          snippet: truncateSnippet(extract),
+          snippet: truncateSnippet(combined),
           url:
             data.content_urls?.desktop?.page ||
             `https://en.wikipedia.org/wiki/${encodeURIComponent(hit.title.replace(/ /g, '_'))}`,
@@ -99,7 +127,7 @@ export async function fetchWikidataEvidence(
   url.searchParams.set('limit', String(limit));
   url.searchParams.set('search', trimmed);
 
-  const response = await fetchImpl(url.toString());
+  const response = await fetchWithTimeout(url.toString(), fetchImpl);
   if (!response.ok) return [];
 
   const data = (await response.json()) as {

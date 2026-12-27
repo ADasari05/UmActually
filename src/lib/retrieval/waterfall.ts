@@ -6,7 +6,7 @@ import { fetchGoogleNewsEvidence } from './googleNews';
 import { queryWikiKnowledge } from './wikipedia';
 
 export const MAX_SNIPPETS_PER_CLAIM = 5;
-export const MAX_SNIPPET_CHARS = 280;
+export const MAX_SNIPPET_CHARS = 500;
 
 export interface RetrievalOptions {
   fetchImpl?: typeof fetch;
@@ -18,11 +18,51 @@ export interface RetrievalOptions {
 
 const SOURCE_PRIORITY: Record<EvidenceSnippet['sourceType'], number> = {
   fact_check_rss: 0,
-  wikipedia: 1,
-  wikidata: 2,
-  google_news: 3,
+  google_news: 1,
+  wikipedia: 2,
+  wikidata: 3,
   gdelt: 4,
 };
+
+const STOP_WORDS: ReadonlySet<string> = new Set([
+  'the',
+  'and',
+  'for',
+  'that',
+  'with',
+  'this',
+  'from',
+  'have',
+  'has',
+  'had',
+  'were',
+  'was',
+  'are',
+  'been',
+  'will',
+  'would',
+  'could',
+  'should',
+  'about',
+  'into',
+  'more',
+  'than',
+  'they',
+  'their',
+  'them',
+  'said',
+  'says',
+  'just',
+  'also',
+  'very',
+  'been',
+  'not',
+  'but',
+  'you',
+  'your',
+  'our',
+  'its',
+]);
 
 function normalizeKey(text: string): string {
   return text
@@ -30,6 +70,43 @@ function normalizeKey(text: string): string {
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function tokenizeForRelevance(text: string): string[] {
+  return Array.from(
+    new Set(
+      normalizeKey(text)
+        .split(' ')
+        .filter((token) => token.length >= 3 && !STOP_WORDS.has(token)),
+    ),
+  );
+}
+
+function computeOverlapScore(queryTokens: string[], snippet: EvidenceSnippet): number {
+  if (queryTokens.length === 0) return 0;
+  const titleTokens = new Set(tokenizeForRelevance(snippet.title));
+  const bodyTokens = new Set(tokenizeForRelevance(snippet.snippet));
+  let matched = 0;
+  let titleBonus = 0;
+  for (const token of queryTokens) {
+    if (titleTokens.has(token)) {
+      matched += 1;
+      titleBonus += 0.35;
+    } else if (bodyTokens.has(token)) {
+      matched += 1;
+    }
+  }
+  return matched + titleBonus;
+}
+
+function computeTokenMatches(queryTokens: string[], snippet: EvidenceSnippet): number {
+  if (queryTokens.length === 0) return 0;
+  const haystack = new Set(tokenizeForRelevance(`${snippet.title} ${snippet.snippet}`));
+  let matches = 0;
+  for (const token of queryTokens) {
+    if (haystack.has(token)) matches += 1;
+  }
+  return matches;
 }
 
 function trimSnippet(text: string, maxChars: number = MAX_SNIPPET_CHARS): string {
@@ -41,10 +118,35 @@ function trimSnippet(text: string, maxChars: number = MAX_SNIPPET_CHARS): string
 export function dedupeAndBudgetSnippets(
   snippets: EvidenceSnippet[],
   maxSnippets: number = MAX_SNIPPETS_PER_CLAIM,
+  relevanceQuery?: string,
 ): EvidenceSnippet[] {
-  const sorted = [...snippets].sort(
-    (a, b) => SOURCE_PRIORITY[a.sourceType] - SOURCE_PRIORITY[b.sourceType],
-  );
+  const queryTokens = relevanceQuery ? tokenizeForRelevance(relevanceQuery) : [];
+  const hasRelevance = queryTokens.length > 0;
+
+  const filtered = hasRelevance
+    ? snippets.filter((snippet) => {
+        const matches = computeTokenMatches(queryTokens, snippet);
+        if (queryTokens.length >= 2 && matches === 0) return false;
+        if (
+          snippet.sourceType === 'fact_check_rss' ||
+          snippet.sourceType === 'wikipedia' ||
+          snippet.sourceType === 'wikidata'
+        ) {
+          const minRequired = queryTokens.length >= 3 ? 2 : 1;
+          return matches >= minRequired;
+        }
+        return matches >= 1;
+      })
+    : snippets;
+
+  const sorted = [...filtered].sort((a, b) => {
+    if (hasRelevance) {
+      const scoreDiff =
+        computeOverlapScore(queryTokens, b) - computeOverlapScore(queryTokens, a);
+      if (Math.abs(scoreDiff) > 0.01) return scoreDiff;
+    }
+    return SOURCE_PRIORITY[a.sourceType] - SOURCE_PRIORITY[b.sourceType];
+  });
 
   const seenUrls = new Set<string>();
   const seenTitles = new Set<string>();
@@ -73,42 +175,51 @@ export async function retrieveEvidenceForClaim(
   claim: ExtractedClaim,
   options: RetrievalOptions = {},
 ): Promise<EvidenceSnippet[]> {
-  const query = (claim.searchQueries[0] || claim.claimText).trim();
-  if (!query) return [];
+  const primaryQuery = (claim.searchQueries[0] || claim.claimText).trim();
+  if (!primaryQuery) return [];
 
   const fetchImpl = options.fetchImpl ?? fetch;
   const maxSnippets = options.maxSnippets ?? MAX_SNIPPETS_PER_CLAIM;
   const collected: EvidenceSnippet[] = [];
 
-  if (claim.category === 'evergreen') {
-    const wiki = await queryWikiKnowledge(query, fetchImpl).catch(() => []);
-    collected.push(...wiki);
-    if (collected.length < 2) {
-      const news = await fetchGoogleNewsEvidence(query, fetchImpl, 3).catch(() => []);
-      collected.push(...news);
-    }
-  } else if (claim.category === 'viral_rumor') {
-    const settled = await Promise.allSettled([
-      fetchFactCheckRssEvidence(query, options),
-      fetchGoogleNewsEvidence(query, fetchImpl, 3),
-      queryWikiKnowledge(query, fetchImpl),
-    ]);
-    for (const res of settled) {
-      if (res.status === 'fulfilled') collected.push(...res.value);
-    }
-  } else {
-    const settled = await Promise.allSettled([
-      queryWikiKnowledge(query, fetchImpl),
-      fetchGoogleNewsEvidence(query, fetchImpl, 3),
-      fetchGdeltEvidence(query, fetchImpl, 3),
-      fetchFactCheckRssEvidence(query, options),
-    ]);
-    for (const res of settled) {
-      if (res.status === 'fulfilled') collected.push(...res.value);
-    }
+  const tasks: Array<Promise<EvidenceSnippet[]>> = [
+    queryWikiKnowledge(primaryQuery, fetchImpl),
+    fetchGoogleNewsEvidence(primaryQuery, fetchImpl, 5),
+    fetchFactCheckRssEvidence(primaryQuery, options),
+  ];
+  if (claim.category === 'current_event') {
+    tasks.push(fetchGdeltEvidence(primaryQuery, fetchImpl, 4));
   }
 
-  return dedupeAndBudgetSnippets(collected, maxSnippets);
+  const settled = await Promise.allSettled(tasks);
+  for (const res of settled) {
+    if (res.status === 'fulfilled') collected.push(...res.value);
+  }
+
+  const primaryRelevanceQuery = `${claim.claimText} ${primaryQuery}`;
+  let budgeted = dedupeAndBudgetSnippets(collected, maxSnippets, primaryRelevanceQuery);
+
+  const secondaryQuery = claim.searchQueries[1]?.trim();
+  if (
+    budgeted.length < 2 &&
+    secondaryQuery &&
+    secondaryQuery.toLowerCase() !== primaryQuery.toLowerCase()
+  ) {
+    const fallbackSettled = await Promise.allSettled([
+      fetchGoogleNewsEvidence(secondaryQuery, fetchImpl, 4),
+      queryWikiKnowledge(secondaryQuery, fetchImpl),
+    ]);
+    for (const res of fallbackSettled) {
+      if (res.status === 'fulfilled') collected.push(...res.value);
+    }
+    budgeted = dedupeAndBudgetSnippets(
+      collected,
+      maxSnippets,
+      `${claim.claimText} ${primaryQuery} ${secondaryQuery}`,
+    );
+  }
+
+  return budgeted;
 }
 
 export async function retrieveEvidenceForClaims(
