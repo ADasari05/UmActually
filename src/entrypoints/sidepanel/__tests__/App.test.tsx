@@ -486,7 +486,15 @@ describe('Side Panel App user journeys', () => {
             durationSec: 200,
             currentTimeSec: 15,
             theme: 'dark',
-            status: { state: 'PROCESSING', checkedUpToSec: 90, totalDurationSec: 200 },
+            status: {
+              state: 'PROCESSING',
+              checkedUpToSec: 90,
+              totalDurationSec: 200,
+              extractedClaims: 4,
+              checkedClaims: 1,
+              completedBlocks: 1,
+              totalBlocks: 3,
+            },
             verdicts: [SAMPLE_VERDICTS[0]!],
           },
         },
@@ -495,7 +503,41 @@ describe('Side Panel App user journeys', () => {
       await flushAsync();
     });
     expect(container.textContent).toContain('Checking… Checked 0:00–01:30');
+    expect(container.textContent).toContain('1 checked · 4 extracted');
+    expect(container.textContent).toContain('25%');
+    expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('25');
     expect(container.textContent).toContain('Claim one is true.');
+
+    // READY state shows 100% completion bar.
+    await act(async () => {
+      await fakeBrowser.runtime.onMessage.trigger(
+        {
+          type: 'STATE_BROADCAST',
+          tabId: 1,
+          snapshot: {
+            videoId: 'vid-err',
+            title: 'Overloaded Video',
+            durationSec: 200,
+            currentTimeSec: 15,
+            theme: 'dark',
+            status: {
+              state: 'READY',
+              checkedUpToSec: 200,
+              totalDurationSec: 200,
+              extractedClaims: 2,
+              checkedClaims: 2,
+              completedBlocks: 3,
+              totalBlocks: 3,
+            },
+            verdicts: SAMPLE_VERDICTS,
+          },
+        },
+        {},
+      );
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('2 checked · 2 extracted');
+    expect(container.textContent).toContain('100%');
 
     // IDLE state with a detected video shows the title and Check this video button.
     await act(async () => {

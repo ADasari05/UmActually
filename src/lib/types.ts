@@ -68,8 +68,24 @@ export type VideoStatus =
   | { state: 'IDLE' }
   | { state: 'AUTH_REQUIRED' }
   | { state: 'NO_CAPTIONS'; message: 'live transcriptless fact checking coming soon!' }
-  | { state: 'PROCESSING'; checkedUpToSec: number; totalDurationSec: number }
-  | { state: 'READY'; checkedUpToSec: number; totalDurationSec: number }
+  | {
+      state: 'PROCESSING';
+      checkedUpToSec: number;
+      totalDurationSec: number;
+      extractedClaims?: number;
+      checkedClaims?: number;
+      completedBlocks?: number;
+      totalBlocks?: number;
+    }
+  | {
+      state: 'READY';
+      checkedUpToSec: number;
+      totalDurationSec: number;
+      extractedClaims?: number;
+      checkedClaims?: number;
+      completedBlocks?: number;
+      totalBlocks?: number;
+    }
   | { state: 'RATE_LIMITED'; provider: ProviderId; detail: string }
   | { state: 'ERROR'; detail: string };
 

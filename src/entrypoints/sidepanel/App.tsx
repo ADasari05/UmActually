@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import ClaimCard from '@/components/ClaimCard';
 import OnboardingGate from '@/components/OnboardingGate';
 import SettingsView from '@/components/SettingsView';
+import VerificationProgress from '@/components/VerificationProgress';
 import { isRuntimeMessage, sendRuntimeMessage } from '@/lib/messaging';
 import { runPuterChat } from '@/lib/providers/puter';
 import { getProviderSettings, onSettingsChanged } from '@/lib/storage/settings';
@@ -492,6 +493,12 @@ export default function App() {
               </span>
               {progressText && <span className="truncate">{progressText}</span>}
             </div>
+            {!showSettings && (
+              <VerificationProgress
+                status={snapshot.status}
+                verdictCount={snapshot.verdicts.length}
+              />
+            )}
           </div>
         ) : (
           <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
