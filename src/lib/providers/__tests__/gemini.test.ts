@@ -216,4 +216,72 @@ describe('Google AI Studio Gemini client', () => {
       message: 'Rate limit exceeded.',
     });
   });
+
+  it('retries transient 5xx responses with backoff and combines cleanly with grounding fallback', async () => {
+    const okBody = JSON.stringify({
+      candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }],
+    });
+
+    // 503 -> 502 -> 200 recovers in 3 calls.
+    const recoverFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('high demand', { status: 503 }))
+      .mockResolvedValueOnce(new Response('bad gateway', { status: 502 }))
+      .mockResolvedValueOnce(new Response(okBody, { status: 200 }));
+    const recovered = await callGeminiChat(
+      'AIza-retry',
+      { systemPrompt: 's', userPrompt: 'u' },
+      recoverFetch,
+      28_000,
+      [0, 0],
+    );
+    expect(recovered.text).toBe('{"verdicts":[]}');
+    expect(recoverFetch).toHaveBeenCalledTimes(3);
+
+    // Persistent 503 stops after 2 retries (3 calls total) with clean message.
+    const overloadedFetch = vi.fn<typeof fetch>().mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 503,
+              message: 'This model is currently experiencing high demand.',
+            },
+          }),
+          { status: 503 },
+        ),
+      ),
+    );
+    await expect(
+      callGeminiChat(
+        'AIza-retry',
+        { systemPrompt: 's', userPrompt: 'u' },
+        overloadedFetch,
+        28_000,
+        [0, 0],
+      ),
+    ).rejects.toMatchObject({
+      provider: 'gemini',
+      code: 'UNAVAILABLE',
+      status: 503,
+      message: expect.stringContaining('high demand'),
+    });
+    expect(overloadedFetch).toHaveBeenCalledTimes(3);
+
+    // 429 grounding fallback followed by transient 503 -> 200 still succeeds.
+    const comboFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('quota', { status: 429 }))
+      .mockResolvedValueOnce(new Response('overloaded', { status: 503 }))
+      .mockResolvedValueOnce(new Response(okBody, { status: 200 }));
+    const comboRes = await callGeminiChat(
+      'AIza-combo',
+      { systemPrompt: 's', userPrompt: 'u', enableWebSearch: true },
+      comboFetch,
+      28_000,
+      [0, 0],
+    );
+    expect(comboRes.text).toBe('{"verdicts":[]}');
+    expect(comboFetch).toHaveBeenCalledTimes(3);
+  });
 });
