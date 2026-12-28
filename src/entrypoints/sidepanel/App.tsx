@@ -6,6 +6,7 @@ import SettingsView from '@/components/SettingsView';
 import VerificationProgress from '@/components/VerificationProgress';
 import { createLogger, getStoredLogs, onLogsChanged } from '@/lib/debug/logger';
 import { isRuntimeMessage, sendRuntimeMessage } from '@/lib/messaging';
+import { runPuterChat } from '@/lib/providers/puter';
 import { getProviderSettings, onSettingsChanged } from '@/lib/storage/settings';
 import {
   createIdleSnapshot,
@@ -175,15 +176,11 @@ export default function App() {
         return false;
       }
       if (message.type === 'PUTER_CHAT_REQUEST') {
-        void import('@/lib/providers/puter')
-          .then(({ runPuterChat }) =>
-            runPuterChat({
-              model: message.model,
-              systemPrompt: message.systemPrompt,
-              userPrompt: message.userPrompt,
-            }),
-          )
-          .then((result) => sendResponse(result));
+        void runPuterChat({
+          model: message.model,
+          systemPrompt: message.systemPrompt,
+          userPrompt: message.userPrompt,
+        }).then((result) => sendResponse(result));
         return true;
       }
       return false;
@@ -392,7 +389,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setAutoScrollEnabled(true)}
-            className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-[#212121] dark:text-zinc-200 dark:hover:bg-zinc-800"
+            className="inline-flex min-h-8 w-full items-center justify-center rounded-lg border border-ua-border bg-ua-card px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
             Resume playback sync
           </button>
@@ -459,14 +456,14 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setActiveView('settings')}
-                  className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
+                  className="inline-flex min-h-8 items-center rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
                 >
                   Switch Provider
                 </button>
                 <button
                   type="button"
                   onClick={handleRetry}
-                  className="rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-medium text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+                  className="inline-flex min-h-8 items-center rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-medium text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
                 >
                   Retry
                 </button>
@@ -488,7 +485,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleRetry}
-                className="mt-2.5 rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
+                className="mt-2.5 inline-flex min-h-8 items-center rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
               >
                 Retry
               </button>
@@ -576,7 +573,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveView((prev) => (prev === 'settings' ? 'feed' : 'settings'))}
-              className="rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              className="inline-flex min-h-8 items-center rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
             >
               {activeView === 'settings' ? 'Done' : 'Settings'}
             </button>

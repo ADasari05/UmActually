@@ -249,7 +249,7 @@ export default function ProviderTutorialView({
         onMouseLeave={() => setHoverPaused(false)}
         onFocus={() => setHoverPaused(true)}
         onBlur={() => setHoverPaused(false)}
-        className="overflow-hidden rounded-lg border border-zinc-300 bg-white dark:border-zinc-700 dark:bg-[#0f0f0f]"
+        className="overflow-hidden rounded-lg border border-zinc-300 bg-ua-page dark:border-zinc-700"
       >
         <div className="flex items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-100 px-3 py-1.5 dark:border-zinc-800 dark:bg-zinc-900">
           <div aria-hidden="true" className="flex min-w-0 items-center gap-1.5">
@@ -285,7 +285,7 @@ export default function ProviderTutorialView({
             {current.mockHeading}
           </p>
           <div className="flex justify-center">
-            <span className="inline-flex items-center rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white ring-2 ring-blue-500/35 ring-offset-2 ring-offset-white dark:bg-blue-600 dark:ring-blue-400/35 dark:ring-offset-[#0f0f0f]">
+            <span className="inline-flex items-center rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white ring-2 ring-blue-500/35 ring-offset-2 ring-offset-ua-page dark:bg-blue-600 dark:ring-blue-400/35">
               {current.mockButtonLabel}
             </span>
           </div>
