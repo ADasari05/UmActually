@@ -96,7 +96,7 @@ describe('VerificationProgress', () => {
     const bar = container.querySelector('[role="progressbar"]');
     expect(bar?.getAttribute('aria-valuenow')).toBe('67');
     expect(bar?.firstElementChild?.getAttribute('style')).toContain('width: 67%');
-    expect(bar?.firstElementChild?.className).toContain('bg-zinc-900');
+    expect(bar?.firstElementChild?.className).toContain('bg-blue-700');
   });
 
   it('shows 100% emerald fill when READY with completed claims', async () => {

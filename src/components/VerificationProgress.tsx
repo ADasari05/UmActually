@@ -23,7 +23,7 @@ export default function VerificationProgress({
           aria-valuetext={`${verdictCount} claims checked before hitting rate limit`}
           className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"
         >
-          <div className="h-full w-full rounded-full bg-amber-500/80" />
+          <div className="h-full w-full rounded-full bg-amber-600 dark:bg-amber-500" />
         </div>
       </div>
     );
@@ -58,7 +58,7 @@ export default function VerificationProgress({
   const fillClass =
     status.state === 'READY'
       ? 'bg-emerald-600 dark:bg-emerald-500'
-      : 'bg-zinc-900 dark:bg-zinc-100';
+      : 'bg-blue-700 dark:bg-blue-500';
 
   return (
     <div className="mt-2.5 space-y-1.5">
@@ -87,7 +87,7 @@ export default function VerificationProgress({
         className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"
       >
         {isScanningOnly ? (
-          <div className="h-full w-1/3 animate-pulse rounded-full bg-zinc-900 motion-reduce:animate-none dark:bg-zinc-100" />
+          <div className="h-full w-1/3 animate-pulse rounded-full bg-blue-700 motion-reduce:animate-none dark:bg-blue-500" />
         ) : (
           <div
             className={`h-full rounded-full transition-[width,background-color] duration-300 ease-out motion-reduce:transition-none ${fillClass}`}

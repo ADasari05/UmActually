@@ -1,18 +1,29 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme inline {
+  --color-ua-page: var(--ua-surface-page);
+  --color-ua-card: var(--ua-surface-card);
+  --color-ua-card-hover: var(--ua-surface-card-hover);
+  --color-ua-border: var(--ua-border-subtle);
+}
+
 :root {
   color-scheme: light;
   --ua-surface-page: #ffffff;
   --ua-surface-card: #fafafa;
+  --ua-surface-card-hover: #f4f4f5;
   --ua-border-subtle: #e4e4e7;
+  --ua-focus-ring: #3b82f6;
 }
 
 :root.dark {
   color-scheme: dark;
   --ua-surface-page: #0f0f0f;
   --ua-surface-card: #212121;
+  --ua-surface-card-hover: #2a2a2a;
   --ua-border-subtle: #27272a;
+  --ua-focus-ring: #60a5fa;
 }
 
 body {
@@ -24,6 +35,6 @@ button:focus-visible,
 a:focus-visible,
 input:focus-visible,
 select:focus-visible {
-  outline: 2px solid #3b82f6;
+  outline: 2px solid var(--ua-focus-ring);
   outline-offset: 2px;
 }
