@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+import { clearStoredLogs, getStoredLogs } from '@/lib/debug/logger';
 import {
   callGeminiChat,
   resetGeminiGroundingCacheForTests,
@@ -283,5 +285,44 @@ describe('Google AI Studio Gemini client', () => {
     );
     expect(comboRes.text).toBe('{"verdicts":[]}');
     expect(comboFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('records gemini_grounding_fallback and gemini_retry events in dev logs', async () => {
+    fakeBrowser.reset();
+    await clearStoredLogs();
+
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('quota limited', { status: 429 }))
+      .mockResolvedValueOnce(new Response('high demand', { status: 503 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    await callGeminiChat(
+      'AIza-log-test',
+      { systemPrompt: 's', userPrompt: 'u', enableWebSearch: true },
+      fetchImpl,
+      28_000,
+      [0, 0],
+    );
+
+    await new Promise((r) => setTimeout(r, 10));
+    const logs = await getStoredLogs();
+    expect(logs.find((e) => e.event === 'gemini_grounding_fallback')?.data).toMatchObject({
+      model: 'gemini-3.5-flash-lite',
+      status: 429,
+    });
+    expect(logs.find((e) => e.event === 'gemini_retry')?.data).toMatchObject({
+      model: 'gemini-3.5-flash-lite',
+      status: 503,
+      attempt: 1,
+      delayMs: 0,
+    });
   });
 });

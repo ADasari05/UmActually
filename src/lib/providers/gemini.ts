@@ -1,3 +1,4 @@
+import { createLogger } from '@/lib/debug/logger';
 import { DEFAULT_MODELS } from '@/lib/storage/settings';
 import {
   ProviderError,
@@ -138,6 +139,7 @@ export async function callGeminiChat(
   timeoutMs: number = GEMINI_TIMEOUT_MS,
   retryDelaysMs: readonly number[] = GEMINI_RETRY_DELAYS_MS,
 ): Promise<LlmJsonResponse> {
+  const log = createLogger('provider');
   const trimmedKey = apiKey.trim();
   const model = request.model?.trim() || DEFAULT_MODELS.gemini;
   const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`;
@@ -218,13 +220,30 @@ export async function callGeminiChat(
         (response.status === 429 ||
           (response.status === 400 && /google_search|tool/i.test(suffix)))
       ) {
+        log.warn(
+          'gemini_grounding_fallback',
+          'Gemini google_search unavailable; falling back to JSON mode',
+          {
+            model,
+            status: response.status,
+            detail: suffix,
+          },
+        );
         groundingBlockedKeys.add(trimmedKey);
         useWebSearch = false;
         groundingFallbackUsed = true;
         continue;
       }
       if (TRANSIENT_STATUS_CODES.has(response.status) && transientRetries < retryDelaysMs.length) {
-        await sleepWithSignal(retryDelaysMs[transientRetries]!, request.signal);
+        const delayMs = retryDelaysMs[transientRetries]!;
+        log.warn('gemini_retry', 'Transient Gemini 5xx error; retrying with backoff', {
+          model,
+          status: response.status,
+          attempt: transientRetries + 1,
+          delayMs,
+          detail: suffix,
+        });
+        await sleepWithSignal(delayMs, request.signal);
         transientRetries += 1;
         continue;
       }
