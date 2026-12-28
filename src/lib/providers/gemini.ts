@@ -7,6 +7,7 @@ import {
 } from './types';
 
 export const GEMINI_PRESET_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'] as const;
+export const GEMINI_GROUNDING_MODEL = 'gemini-2.5-flash-lite';
 export const GEMINI_TIMEOUT_MS = 28_000;
 export const GEMINI_MAX_OUTPUT_TOKENS = 4096;
 export const GEMINI_RETRY_DELAYS_MS = [1_000, 2_500] as const;
@@ -139,13 +140,14 @@ export async function callGeminiChat(
   retryDelaysMs: readonly number[] = GEMINI_RETRY_DELAYS_MS,
 ): Promise<LlmJsonResponse> {
   const trimmedKey = apiKey.trim();
-  const model = request.model?.trim() || DEFAULT_MODELS.gemini;
-  const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`;
+  const primaryModel = request.model?.trim() || DEFAULT_MODELS.gemini;
   let useWebSearch = Boolean(request.enableWebSearch) && !groundingBlockedKeys.has(trimmedKey);
+  let activeModel = useWebSearch ? GEMINI_GROUNDING_MODEL : primaryModel;
   let groundingFallbackUsed = false;
   let transientRetries = 0;
 
   while (true) {
+    const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(activeModel)}:generateContent`;
     const generationConfig: Record<string, unknown> = {
       temperature: 0.1,
       maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
@@ -211,17 +213,27 @@ export async function callGeminiChat(
     if (!response.ok) {
       const errorText = await response.text().catch(() => '');
       const suffix = extractGeminiErrorMessage(errorText);
-      // Fall back to standard JSON mode if google_search is unsupported (400) or gated/exhausted (429).
-      if (
-        useWebSearch &&
-        !groundingFallbackUsed &&
-        (response.status === 429 ||
-          (response.status === 400 && /google_search|tool/i.test(suffix)))
-      ) {
-        groundingBlockedKeys.add(trimmedKey);
-        useWebSearch = false;
-        groundingFallbackUsed = true;
-        continue;
+      // Fall back to primary model in JSON mode if grounding model is unsupported (400), retired (404), or quota-gated/exhausted (429).
+      if (useWebSearch && !groundingFallbackUsed) {
+        if (
+          response.status === 429 ||
+          response.status === 404 ||
+          (response.status === 400 && /google_search|tool/i.test(suffix))
+        ) {
+          groundingBlockedKeys.add(trimmedKey);
+          activeModel = primaryModel;
+          useWebSearch = false;
+          groundingFallbackUsed = true;
+          transientRetries = 0;
+          continue;
+        }
+        if (TRANSIENT_STATUS_CODES.has(response.status)) {
+          activeModel = primaryModel;
+          useWebSearch = false;
+          groundingFallbackUsed = true;
+          transientRetries = 0;
+          continue;
+        }
       }
       if (TRANSIENT_STATUS_CODES.has(response.status) && transientRetries < retryDelaysMs.length) {
         await sleepWithSignal(retryDelaysMs[transientRetries]!, request.signal);
@@ -271,6 +283,13 @@ export async function callGeminiChat(
       .trim();
 
     if (!text) {
+      if (useWebSearch && !groundingFallbackUsed) {
+        activeModel = primaryModel;
+        useWebSearch = false;
+        groundingFallbackUsed = true;
+        transientRetries = 0;
+        continue;
+      }
       throw new ProviderError(
         'gemini',
         'UNAVAILABLE',
@@ -282,7 +301,7 @@ export async function callGeminiChat(
     return {
       text,
       providerUsed: 'gemini',
-      modelUsed: model,
+      modelUsed: activeModel,
       ...(groundingSources.length > 0 ? { groundingSources } : {}),
     };
   }

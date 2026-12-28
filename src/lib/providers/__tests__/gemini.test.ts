@@ -95,6 +95,10 @@ describe('Google AI Studio Gemini client', () => {
       { systemPrompt: 'sys', userPrompt: 'usr', enableWebSearch: true },
       groundedFetch,
     );
+    expect(String(groundedFetch.mock.calls[0]?.[0])).toContain(
+      '/models/gemini-2.5-flash-lite:generateContent',
+    );
+    expect(groundedRes.modelUsed).toBe('gemini-2.5-flash-lite');
     const sentBody = JSON.parse(String(groundedFetch.mock.calls[0]?.[1]?.body)) as {
       tools?: unknown;
       generationConfig: Record<string, unknown>;
@@ -109,7 +113,7 @@ describe('Google AI Studio Gemini client', () => {
       },
     ]);
 
-    // Falls back to JSON mode without tools if model rejects google_search tool.
+    // Falls back to primary model JSON mode without tools if model rejects google_search tool.
     const fallbackFetch = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response('google_search tool not supported', { status: 400 }))
@@ -126,12 +130,83 @@ describe('Google AI Studio Gemini client', () => {
       fallbackFetch,
     );
     expect(fallbackRes.text).toBe('{"verdicts":[]}');
+    expect(fallbackRes.modelUsed).toBe('gemini-3.5-flash-lite');
+    expect(String(fallbackFetch.mock.calls[1]?.[0])).toContain(
+      '/models/gemini-3.5-flash-lite:generateContent',
+    );
     const secondBody = JSON.parse(String(fallbackFetch.mock.calls[1]?.[1]?.body)) as {
       tools?: unknown;
       generationConfig: { responseMimeType?: string };
     };
     expect('tools' in secondBody).toBe(false);
     expect(secondBody.generationConfig.responseMimeType).toBe('application/json');
+
+    // 404 on retired grounding model falls back and remembers the blocked key.
+    const retiredFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }],
+          }),
+        ),
+      );
+    const retiredRes = await callGeminiChat(
+      'AIza-404-key',
+      { systemPrompt: 'sys', userPrompt: 'usr', enableWebSearch: true },
+      retiredFetch,
+    );
+    expect(retiredRes.modelUsed).toBe('gemini-3.5-flash-lite');
+    await callGeminiChat(
+      'AIza-404-key',
+      { systemPrompt: 'sys', userPrompt: 'usr2', enableWebSearch: true },
+      retiredFetch,
+    );
+    expect(String(retiredFetch.mock.calls[2]?.[0])).toContain(
+      '/models/gemini-3.5-flash-lite:generateContent',
+    );
+
+    // Transient 503 on grounding model falls back WITHOUT blocking grounding for future calls.
+    const transientGroundingFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('high demand', { status: 503 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }],
+          }),
+        ),
+      );
+    const transientRes = await callGeminiChat(
+      'AIza-transient-grounding',
+      { systemPrompt: 'sys', userPrompt: 'usr', enableWebSearch: true },
+      transientGroundingFetch,
+    );
+    expect(transientRes.modelUsed).toBe('gemini-3.5-flash-lite');
+    const nextRes = await callGeminiChat(
+      'AIza-transient-grounding',
+      { systemPrompt: 'sys', userPrompt: 'usr2', enableWebSearch: true },
+      transientGroundingFetch,
+    );
+    expect(nextRes.modelUsed).toBe('gemini-2.5-flash-lite');
+    expect(String(transientGroundingFetch.mock.calls[2]?.[0])).toContain(
+      '/models/gemini-2.5-flash-lite:generateContent',
+    );
 
     // Aborts hung requests on timeout.
     const hungFetch = vi.fn<typeof fetch>().mockImplementation(
@@ -182,6 +257,13 @@ describe('Google AI Studio Gemini client', () => {
       quotaThenOk,
     );
     expect(first.text).toBe('{"verdicts":[]}');
+    expect(first.modelUsed).toBe('gemini-3.5-flash-lite');
+    expect(String(quotaThenOk.mock.calls[0]?.[0])).toContain(
+      '/models/gemini-2.5-flash-lite:generateContent',
+    );
+    expect(String(quotaThenOk.mock.calls[1]?.[0])).toContain(
+      '/models/gemini-3.5-flash-lite:generateContent',
+    );
     const retryBody = JSON.parse(String(quotaThenOk.mock.calls[1]?.[1]?.body)) as {
       tools?: unknown;
       generationConfig: { responseMimeType?: string };
@@ -196,6 +278,9 @@ describe('Google AI Studio Gemini client', () => {
       quotaThenOk,
     );
     expect(quotaThenOk).toHaveBeenCalledTimes(3);
+    expect(String(quotaThenOk.mock.calls[2]?.[0])).toContain(
+      '/models/gemini-3.5-flash-lite:generateContent',
+    );
     const thirdBody = JSON.parse(String(quotaThenOk.mock.calls[2]?.[1]?.body)) as {
       tools?: unknown;
     };
