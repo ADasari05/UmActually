@@ -123,7 +123,7 @@ describe('Side Panel App user journeys', () => {
     expect(container.textContent).toContain('Science Explained');
     expect(container.textContent).toContain('OpenRouter');
     expect(container.textContent).toContain('01:05 / 03:05');
-    expect(container.textContent).toContain('Checked 0:00–03:05');
+    expect(container.textContent).toContain('2 checked · 2 extracted');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
 
     // Claim 2 is active at 65s.
@@ -287,6 +287,14 @@ describe('Side Panel App user journeys', () => {
       await flushAsync();
     });
     expect(container.textContent).toContain('Active AI Provider');
+
+    // Pressing Escape returns from Settings to the feed.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await flushAsync();
+    });
+    expect(container.textContent).not.toContain('Active AI Provider');
+    expect(container.textContent).toContain('Claim one is true.');
   });
 
   it('ignores STATE_BROADCAST from other tabs and reacts to tabs.onActivated', async () => {
@@ -530,11 +538,23 @@ describe('Side Panel App user journeys', () => {
       );
       await flushAsync();
     });
-    expect(container.textContent).toContain('Checking… Checked 0:00–01:30');
+    expect(container.textContent).not.toContain('Checking… Checked');
     expect(container.textContent).toContain('1 checked · 4 extracted');
     expect(container.textContent).toContain('25%');
     expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('25');
     expect(container.textContent).toContain('Claim one is true.');
+
+    // Empty filter shows accessible role="status" notice.
+    const misleadingFilter = Array.from(container.querySelectorAll('nav button')).find((b) =>
+      b.textContent?.includes('Misleading (0)'),
+    ) as HTMLButtonElement | undefined;
+    await act(async () => {
+      misleadingFilter?.click();
+      await flushAsync();
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      'No misleading claims in this video yet.',
+    );
 
     // READY state shows 100% completion bar.
     await act(async () => {

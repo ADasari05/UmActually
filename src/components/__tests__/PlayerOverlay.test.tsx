@@ -70,6 +70,7 @@ describe('YouTube overlay markers and toast', () => {
     expect(container.querySelector('[role="tooltip"]')).toBeNull();
 
     const tick = container.querySelector('.ua-marker-tick') as HTMLButtonElement;
+    expect(tick.querySelector('.ua-marker-bar.ua-marker-flagged')).not.toBeNull();
     await act(async () => {
       tick.focus();
     });
@@ -104,6 +105,7 @@ describe('YouTube overlay markers and toast', () => {
     expect(onViewDetails).toHaveBeenCalledWith(SAMPLE_VERDICT);
 
     const closeBtn = container.querySelector('.ua-toast-close') as HTMLButtonElement;
+    expect(closeBtn.querySelector('svg')).not.toBeNull();
     await act(async () => {
       closeBtn.click();
     });

@@ -34,6 +34,8 @@ export default function TimelineMarkers({
         const color = VERDICT_COLORS[verdict.verdict];
         const isHovered = hoveredId === verdict.id;
 
+        const isFlagged = verdict.verdict === 'false' || verdict.verdict === 'misleading';
+
         return (
           <div
             key={verdict.id}
@@ -42,8 +44,7 @@ export default function TimelineMarkers({
           >
             <button
               type="button"
-              className={`ua-marker-tick ${verdict.verdict === 'unverified' ? 'ua-marker-subtle' : ''}`}
-              style={{ backgroundColor: color }}
+              className="ua-marker-tick"
               aria-label={`${VERDICT_LABELS[verdict.verdict]} at ${formatTimestamp(verdict.startSec)}: ${truncateClaim(verdict.claimText, 60)}`}
               onMouseEnter={() => setHoveredId(verdict.id)}
               onMouseLeave={() => setHoveredId((prev) => (prev === verdict.id ? null : prev))}
@@ -53,7 +54,13 @@ export default function TimelineMarkers({
                 event.stopPropagation();
                 onSelect(verdict);
               }}
-            />
+            >
+              <span
+                aria-hidden="true"
+                className={`ua-marker-bar${isFlagged ? ' ua-marker-flagged' : ''}${verdict.verdict === 'unverified' ? ' ua-marker-subtle' : ''}`}
+                style={{ backgroundColor: color }}
+              />
+            </button>
             {isHovered && (
               <div role="tooltip" className="ua-marker-tooltip">
                 <span className="ua-tooltip-badge" style={{ backgroundColor: color }}>

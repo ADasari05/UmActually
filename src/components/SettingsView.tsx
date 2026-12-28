@@ -54,6 +54,18 @@ export default function SettingsView({
   const [busy, setBusy] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [confirmDisconnect, setConfirmDisconnect] = useState<ProviderId | null>(null);
+
+  useEffect(() => {
+    if (tutorialProvider) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, tutorialProvider]);
 
   useEffect(() => {
     let active = true;
@@ -174,6 +186,7 @@ export default function SettingsView({
   };
 
   const handleDisconnect = async (provider: ProviderId): Promise<void> => {
+    setConfirmDisconnect(null);
     setErrorMessage(null);
     setStatusMessage(null);
     if (provider === 'puter') {
@@ -208,7 +221,7 @@ export default function SettingsView({
     setErrorMessage(null);
     try {
       await clearCacheFn();
-      setStatusMessage('Cleared cached videos.');
+      setStatusMessage('Cleared saved results.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to clear cache.');
     } finally {
@@ -278,7 +291,7 @@ export default function SettingsView({
         </legend>
 
         {/* Google AI Studio (Primary) */}
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-[#212121]">
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
               <input
@@ -291,13 +304,32 @@ export default function SettingsView({
               Google AI Studio (Recommended)
             </label>
             {isProviderConfigured(settings, 'gemini') ? (
-              <button
-                type="button"
-                onClick={() => void handleDisconnect('gemini')}
-                className="min-h-8 rounded-md px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
-              >
-                Disconnect
-              </button>
+              confirmDisconnect === 'gemini' ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleDisconnect('gemini')}
+                    className="min-h-8 rounded-md bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDisconnect(null)}
+                    className="min-h-8 rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDisconnect('gemini')}
+                  className="min-h-8 rounded-md px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                >
+                  Disconnect
+                </button>
+              )
             ) : (
               <button
                 type="button"
@@ -337,7 +369,7 @@ export default function SettingsView({
         </div>
 
         {/* OpenRouter (Optional) */}
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-[#212121]">
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
               <input
@@ -350,13 +382,32 @@ export default function SettingsView({
               OpenRouter (Optional)
             </label>
             {isProviderConfigured(settings, 'openrouter') ? (
-              <button
-                type="button"
-                onClick={() => void handleDisconnect('openrouter')}
-                className="min-h-8 rounded-md px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
-              >
-                Disconnect
-              </button>
+              confirmDisconnect === 'openrouter' ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleDisconnect('openrouter')}
+                    className="min-h-8 rounded-md bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDisconnect(null)}
+                    className="min-h-8 rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDisconnect('openrouter')}
+                  className="min-h-8 rounded-md px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                >
+                  Disconnect
+                </button>
+              )
             ) : (
               <button
                 type="button"
@@ -397,7 +448,7 @@ export default function SettingsView({
         </div>
 
         {/* Puter.js (Optional) */}
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-[#212121]">
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
               <input
@@ -410,13 +461,32 @@ export default function SettingsView({
               Puter.js (Optional)
             </label>
             {isProviderConfigured(settings, 'puter') ? (
-              <button
-                type="button"
-                onClick={() => void handleDisconnect('puter')}
-                className="min-h-8 rounded-md px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
-              >
-                Disconnect
-              </button>
+              confirmDisconnect === 'puter' ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleDisconnect('puter')}
+                    className="min-h-8 rounded-md bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDisconnect(null)}
+                    className="min-h-8 rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDisconnect('puter')}
+                  className="min-h-8 rounded-md px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                >
+                  Disconnect
+                </button>
+              )
             ) : (
               <button
                 type="button"
@@ -455,10 +525,12 @@ export default function SettingsView({
         </div>
       </fieldset>
 
-      <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-[#212121]">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">Local Cache</p>
+            <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+              Saved Video Results
+            </p>
             <p className="text-xs text-zinc-600 dark:text-zinc-400">
               Remove saved verdicts for previously checked videos.
             </p>
@@ -467,17 +539,16 @@ export default function SettingsView({
             type="button"
             disabled={busy !== null}
             onClick={() => void handleClearCache()}
-            className="shrink-0 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            className="min-h-8 shrink-0 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
-            {busy === 'cache' ? 'Clearing…' : 'Clear Cached Videos'}
+            {busy === 'cache' ? 'Clearing…' : 'Clear Saved Results'}
           </button>
         </div>
       </div>
 
       <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-        API keys are kept strictly in <code className="font-mono">chrome.storage.local</code>.
-        Free AI tiers may log prompts to improve models; only public YouTube transcript segments
-        are transmitted.
+        Your API keys are saved only in this browser. Free AI tiers may log prompts to improve
+        models; only public YouTube transcript segments are sent.
       </p>
     </section>
   );

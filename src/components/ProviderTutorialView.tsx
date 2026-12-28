@@ -147,19 +147,23 @@ export default function ProviderTutorialView({
 }: ProviderTutorialViewProps) {
   const config = PROVIDER_TUTORIALS[provider];
   const [activeStep, setActiveStep] = useState(0);
-  const [paused, setPaused] = useState(false);
+  const [userPaused, setUserPaused] = useState(false);
+  const [hoverPaused, setHoverPaused] = useState(false);
   const [geminiKey, setGeminiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
 
+  const isPaused = userPaused || hoverPaused;
+
   useEffect(() => {
     setActiveStep(0);
-    setPaused(false);
+    setUserPaused(false);
+    setHoverPaused(false);
     setGeminiKey('');
     setShowKey(false);
   }, [provider]);
 
   useEffect(() => {
-    if (paused) return;
+    if (isPaused) return;
     if (
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -171,14 +175,26 @@ export default function ProviderTutorialView({
       setActiveStep((prev) => (prev + 1) % config.steps.length);
     }, 3500);
     return () => window.clearInterval(timer);
-  }, [config.steps.length, paused]);
+  }, [config.steps.length, isPaused]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onBack();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onBack]);
 
   const current = config.steps[activeStep] ?? config.steps[0];
   const progressPercent = Math.round(((activeStep + 1) / config.steps.length) * 100);
 
   const handleStepSelect = (index: number): void => {
     setActiveStep(index);
-    setPaused(true);
+    setUserPaused(true);
   };
 
   const handleGeminiSubmit = async (event: React.FormEvent): Promise<void> => {
@@ -229,10 +245,10 @@ export default function ProviderTutorialView({
 
       {/* Interactive preview strip */}
       <div
-        onMouseEnter={() => setPaused(true)}
-        onMouseLeave={() => setPaused(false)}
-        onFocus={() => setPaused(true)}
-        onBlur={() => setPaused(false)}
+        onMouseEnter={() => setHoverPaused(true)}
+        onMouseLeave={() => setHoverPaused(false)}
+        onFocus={() => setHoverPaused(true)}
+        onBlur={() => setHoverPaused(false)}
         className="overflow-hidden rounded-lg border border-zinc-300 bg-white dark:border-zinc-700 dark:bg-[#0f0f0f]"
       >
         <div className="flex items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-100 px-3 py-1.5 dark:border-zinc-800 dark:bg-zinc-900">
@@ -246,17 +262,17 @@ export default function ProviderTutorialView({
           </div>
           <button
             type="button"
-            aria-pressed={paused}
-            onClick={() => setPaused((prev) => !prev)}
-            className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-200 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            aria-pressed={userPaused}
+            onClick={() => setUserPaused((prev) => !prev)}
+            className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-200 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
-            {paused ? 'Play' : 'Pause'}
+            {userPaused ? 'Play' : 'Pause'}
           </button>
         </div>
 
         <div aria-hidden="true" className="h-1 w-full bg-zinc-200 dark:bg-zinc-800">
           <div
-            className="h-full bg-blue-600 transition-all duration-300 ease-out dark:bg-blue-500"
+            className="h-full bg-blue-600 transition-all duration-300 ease-out motion-reduce:transition-none dark:bg-blue-500"
             style={{ width: `${progressPercent}%` }}
           />
         </div>
@@ -397,9 +413,8 @@ export default function ProviderTutorialView({
       )}
 
       <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-        Your connection stays only in <code className="font-mono">chrome.storage.local</code> on
-        this computer. Free AI tiers may log prompts—only video titles and captions are sent when
-        you check a video.
+        Your connection is saved only in this browser on your computer. Free AI tiers may log
+        prompts—only video titles and captions are sent when you check a video.
       </p>
     </section>
   );

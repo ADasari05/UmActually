@@ -124,4 +124,23 @@ describe('VerificationProgress', () => {
     expect(bar?.getAttribute('aria-valuenow')).toBe('100');
     expect(bar?.firstElementChild?.className).toContain('bg-emerald-600');
   });
+
+  it('shows paused summary on RATE_LIMITED when partial verdicts exist', async () => {
+    await act(async () => {
+      root.render(
+        <VerificationProgress
+          status={{
+            state: 'RATE_LIMITED',
+            provider: 'openrouter',
+            detail: 'Quota reached.',
+          }}
+          verdictCount={4}
+        />,
+      );
+    });
+    expect(container.textContent).toContain('4 checked · Paused at rate limit');
+    expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuetext')).toContain(
+      '4 claims checked',
+    );
+  });
 });
