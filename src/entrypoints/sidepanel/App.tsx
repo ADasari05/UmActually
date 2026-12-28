@@ -268,6 +268,17 @@ export default function App() {
     return null;
   };
 
+  useEffect(() => {
+    if (!showSettings) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        setShowSettings(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showSettings]);
+
   const renderFeed = () => {
     if (snapshot.verdicts.length === 0) {
       if (snapshot.status.state === 'PROCESSING') {
@@ -313,7 +324,11 @@ export default function App() {
 
     if (filteredVerdicts.length === 0) {
       return (
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-400">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-400"
+        >
           No {FILTER_LABELS[filter].toLowerCase()} claims in this video yet.
         </div>
       );
@@ -460,7 +475,12 @@ export default function App() {
     }
   };
 
-  const progressText = renderProgressText();
+  const progressText =
+    showSettings ||
+    snapshot.status.state === 'PROCESSING' ||
+    snapshot.status.state === 'READY'
+      ? null
+      : renderProgressText();
   const showFilters = !showSettings && snapshot.verdicts.length > 0;
 
   return (

@@ -177,6 +177,18 @@ export default function ProviderTutorialView({
     return () => window.clearInterval(timer);
   }, [config.steps.length, isPaused]);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onBack();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onBack]);
+
   const current = config.steps[activeStep] ?? config.steps[0];
   const progressPercent = Math.round(((activeStep + 1) / config.steps.length) * 100);
 
@@ -401,9 +413,8 @@ export default function ProviderTutorialView({
       )}
 
       <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-        Your connection stays only in <code className="font-mono">chrome.storage.local</code> on
-        this computer. Free AI tiers may log prompts—only video titles and captions are sent when
-        you check a video.
+        Your connection is saved only in this browser on your computer. Free AI tiers may log
+        prompts—only video titles and captions are sent when you check a video.
       </p>
     </section>
   );

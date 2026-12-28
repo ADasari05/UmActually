@@ -59,7 +59,7 @@ describe('OnboardingGate and SettingsView user journeys', () => {
       await flushAsync();
     });
 
-    expect(container.textContent).toContain('chrome.storage.local');
+    expect(container.textContent).toContain('saved only in this browser');
     const button = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Connect with OpenRouter'),
     );
@@ -154,10 +154,11 @@ describe('OnboardingGate and SettingsView user journeys', () => {
       return undefined;
     });
 
+    const onClose = vi.fn();
     await act(async () => {
       root.render(
         <SettingsView
-          onClose={vi.fn()}
+          onClose={onClose}
           clearCacheFn={clearCacheFn}
           fetchOpenRouterQuotaFn={fetchOpenRouterQuotaFn}
           listPuterModelsFn={vi.fn().mockResolvedValue(['gemini-3.5-flash-lite'])}
@@ -176,7 +177,7 @@ describe('OnboardingGate and SettingsView user journeys', () => {
     });
     expect((await getProviderSettings()).activeProvider).toBe('gemini');
 
-    // Disconnect active provider (Gemini) -> activeProvider becomes null (no silent failover).
+    // Disconnect uses inline 2-step confirmation: Cancel preserves key, Confirm disconnects (no silent failover).
     const geminiDisconnect = Array.from(container.querySelectorAll('button')).filter(
       (b) => b.textContent === 'Disconnect',
     )[0];
@@ -184,20 +185,50 @@ describe('OnboardingGate and SettingsView user journeys', () => {
       geminiDisconnect?.click();
       await flushAsync();
     });
+    const cancelBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Cancel',
+    );
+    await act(async () => {
+      cancelBtn?.click();
+      await flushAsync();
+    });
+    expect((await getProviderSettings()).activeProvider).toBe('gemini');
+
+    const geminiDisconnectAgain = Array.from(container.querySelectorAll('button')).filter(
+      (b) => b.textContent === 'Disconnect',
+    )[0];
+    await act(async () => {
+      geminiDisconnectAgain?.click();
+      await flushAsync();
+    });
+    const confirmBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Confirm',
+    );
+    await act(async () => {
+      confirmBtn?.click();
+      await flushAsync();
+    });
     const afterDisconnect = await getProviderSettings();
     expect(afterDisconnect.activeProvider).toBeNull();
     expect(afterDisconnect.openrouter?.apiKey).toBe('sk-or-1');
 
-    // Clear cached videos.
+    // Clear saved video results.
     const clearBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Clear Cached Videos'),
+      b.textContent?.includes('Clear Saved Results'),
     );
     await act(async () => {
       clearBtn?.click();
       await flushAsync();
     });
     expect(clearCacheFn).toHaveBeenCalledTimes(1);
-    expect(container.textContent).toContain('Cleared cached videos.');
+    expect(container.textContent).toContain('Cleared saved results.');
+
+    // Pressing Escape closes SettingsView when no nested tutorial is open.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await flushAsync();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('completes Puter onboarding tutorial, surfaces OpenRouter OAuth errors, and persists model changes in SettingsView', async () => {

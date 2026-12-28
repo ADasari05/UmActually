@@ -9,6 +9,26 @@ export default function VerificationProgress({
   status,
   verdictCount,
 }: VerificationProgressProps) {
+  if (status.state === 'RATE_LIMITED' && verdictCount > 0) {
+    return (
+      <div className="mt-2.5 space-y-1">
+        <div className="flex items-baseline justify-between gap-2 text-xs">
+          <span className="font-medium tabular-nums text-amber-800 dark:text-amber-300">
+            {verdictCount} checked · Paused at rate limit
+          </span>
+        </div>
+        <div
+          role="progressbar"
+          aria-label="Fact-check progress"
+          aria-valuetext={`${verdictCount} claims checked before hitting rate limit`}
+          className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"
+        >
+          <div className="h-full w-full rounded-full bg-amber-500/80" />
+        </div>
+      </div>
+    );
+  }
+
   if (status.state !== 'PROCESSING' && status.state !== 'READY') {
     return null;
   }

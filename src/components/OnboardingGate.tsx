@@ -118,7 +118,7 @@ export default function OnboardingGate({
   return (
     <section
       aria-labelledby="onboarding-title"
-      className="space-y-5 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-900"
+      className="space-y-5 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-[#212121]"
     >
       <div className="space-y-1.5">
         <h2
@@ -172,7 +172,9 @@ export default function OnboardingGate({
           className="flex min-h-9 w-full items-center justify-between rounded-lg border border-zinc-300 bg-white px-3 py-2 text-left text-sm font-medium text-zinc-800 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
           <span>Connect with OpenRouter</span>
-          <span className="text-xs font-normal text-zinc-600 dark:text-zinc-400">OAuth</span>
+          <span className="text-xs font-normal text-zinc-600 dark:text-zinc-400">
+            Browser sign-in
+          </span>
         </button>
 
         <button
@@ -181,14 +183,16 @@ export default function OnboardingGate({
           className="flex min-h-9 w-full items-center justify-between rounded-lg border border-zinc-300 bg-white px-3 py-2 text-left text-sm font-medium text-zinc-800 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
           <span>Connect with Puter.js</span>
-          <span className="text-xs font-normal text-zinc-600 dark:text-zinc-400">Pop-up</span>
+          <span className="text-xs font-normal text-zinc-600 dark:text-zinc-400">
+            Quick sign-in
+          </span>
         </button>
       </div>
 
       <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-        API keys are stored only in <code className="font-mono">chrome.storage.local</code> on this
-        device. Free AI tiers may log prompts to improve models; only video titles and caption
-        chunks are sent when you check a video.
+        Your API keys are saved only in this browser on your computer. Free AI tiers may log
+        prompts to improve models; only video titles and caption chunks are sent when you check a
+        video.
       </p>
     </section>
   );
