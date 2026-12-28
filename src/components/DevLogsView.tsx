@@ -129,7 +129,7 @@ export default function DevLogsView({ videoId, activeProvider, onClose }: DevLog
         <button
           type="button"
           onClick={onClose}
-          className="rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="inline-flex min-h-8 items-center rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           Back
         </button>
@@ -139,21 +139,21 @@ export default function DevLogsView({ videoId, activeProvider, onClose }: DevLog
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
+          className="inline-flex min-h-8 items-center rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950"
         >
           {copied ? 'Copied!' : 'Copy'}
         </button>
         <button
           type="button"
           onClick={handleDownload}
-          className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-[#212121] dark:text-zinc-200 dark:hover:bg-zinc-800"
+          className="inline-flex min-h-8 items-center rounded-md border border-ua-border bg-ua-card px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
           Download
         </button>
         <button
           type="button"
           onClick={() => void handleClear()}
-          className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-zinc-700 dark:bg-[#212121] dark:text-red-400 dark:hover:bg-red-950/30"
+          className="inline-flex min-h-8 items-center rounded-md border border-ua-border bg-ua-card px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30"
         >
           Clear
         </button>
@@ -181,7 +181,7 @@ export default function DevLogsView({ videoId, activeProvider, onClose }: DevLog
       </nav>
 
       {visible.length === 0 ? (
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-400">
+        <div className="rounded-xl border border-ua-border bg-ua-card p-4 text-xs text-zinc-600 dark:text-zinc-400">
           No logs recorded for this filter yet.
         </div>
       ) : (
@@ -189,7 +189,7 @@ export default function DevLogsView({ videoId, activeProvider, onClose }: DevLog
           {visible.map((entry) => (
             <li
               key={entry.id}
-              className="rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 text-xs dark:border-zinc-800 dark:bg-[#212121]"
+              className="rounded-lg border border-ua-border bg-ua-card p-2.5 text-xs"
             >
               <div className="flex flex-wrap items-center gap-1.5">
                 <span

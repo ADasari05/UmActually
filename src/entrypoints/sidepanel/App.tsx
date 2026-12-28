@@ -558,7 +558,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveView((prev) => (prev === 'logs' ? 'feed' : 'logs'))}
-              className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              className="inline-flex min-h-8 items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
             >
               Logs
               {errorLogCount > 0 && (
