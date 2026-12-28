@@ -100,9 +100,9 @@ describe('Google AI Studio Gemini client', () => {
       groundedFetch,
     );
     expect(String(groundedFetch.mock.calls[0]?.[0])).toContain(
-      '/models/gemini-2.5-flash-lite:generateContent',
+      '/models/gemini-3.5-flash-lite:generateContent',
     );
-    expect(groundedRes.modelUsed).toBe('gemini-2.5-flash-lite');
+    expect(groundedRes.modelUsed).toBe('gemini-3.5-flash-lite');
     const sentBody = JSON.parse(String(groundedFetch.mock.calls[0]?.[1]?.body)) as {
       tools?: unknown;
       generationConfig: Record<string, unknown>;
@@ -207,10 +207,14 @@ describe('Google AI Studio Gemini client', () => {
       { systemPrompt: 'sys', userPrompt: 'usr2', enableWebSearch: true },
       transientGroundingFetch,
     );
-    expect(nextRes.modelUsed).toBe('gemini-2.5-flash-lite');
+    expect(nextRes.modelUsed).toBe('gemini-3.5-flash-lite');
     expect(String(transientGroundingFetch.mock.calls[2]?.[0])).toContain(
-      '/models/gemini-2.5-flash-lite:generateContent',
+      '/models/gemini-3.5-flash-lite:generateContent',
     );
+    const nextBody = JSON.parse(String(transientGroundingFetch.mock.calls[2]?.[1]?.body)) as {
+      tools?: unknown;
+    };
+    expect(nextBody.tools).toEqual([{ google_search: {} }]);
 
     // Aborts hung requests on timeout.
     const hungFetch = vi.fn<typeof fetch>().mockImplementation(
@@ -263,7 +267,7 @@ describe('Google AI Studio Gemini client', () => {
     expect(first.text).toBe('{"verdicts":[]}');
     expect(first.modelUsed).toBe('gemini-3.5-flash-lite');
     expect(String(quotaThenOk.mock.calls[0]?.[0])).toContain(
-      '/models/gemini-2.5-flash-lite:generateContent',
+      '/models/gemini-3.5-flash-lite:generateContent',
     );
     expect(String(quotaThenOk.mock.calls[1]?.[0])).toContain(
       '/models/gemini-3.5-flash-lite:generateContent',
@@ -493,7 +497,7 @@ describe('Google AI Studio Gemini client', () => {
     await new Promise((r) => setTimeout(r, 10));
     const logs = await getStoredLogs();
     expect(logs.find((e) => e.event === 'gemini_grounding_fallback')?.data).toMatchObject({
-      model: 'gemini-2.5-flash-lite',
+      model: 'gemini-3.5-flash-lite',
       fallbackModel: 'gemini-3.5-flash-lite',
       groundingDisabled: true,
       status: 429,
