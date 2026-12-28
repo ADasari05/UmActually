@@ -464,7 +464,7 @@ describe('Google AI Studio Gemini client', () => {
     expect(customFail).toHaveBeenCalledTimes(1);
   });
 
-  it('records gemini_grounding_fallback and gemini_retry events in dev logs', async () => {
+  it('records gemini_grounding_fallback, gemini_retry, and gemini_model_failover events in dev logs', async () => {
     fakeBrowser.reset();
     await clearStoredLogs();
 
@@ -472,6 +472,7 @@ describe('Google AI Studio Gemini client', () => {
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response('quota limited', { status: 429 }))
       .mockResolvedValueOnce(new Response('high demand', { status: 503 }))
+      .mockResolvedValueOnce(new Response('rate limited', { status: 429 }))
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
@@ -493,6 +494,8 @@ describe('Google AI Studio Gemini client', () => {
     const logs = await getStoredLogs();
     expect(logs.find((e) => e.event === 'gemini_grounding_fallback')?.data).toMatchObject({
       model: 'gemini-2.5-flash-lite',
+      fallbackModel: 'gemini-3.5-flash-lite',
+      groundingDisabled: true,
       status: 429,
     });
     expect(logs.find((e) => e.event === 'gemini_retry')?.data).toMatchObject({
@@ -500,6 +503,11 @@ describe('Google AI Studio Gemini client', () => {
       status: 503,
       attempt: 1,
       delayMs: 0,
+    });
+    expect(logs.find((e) => e.event === 'gemini_model_failover')?.data).toMatchObject({
+      from: 'gemini-3.5-flash-lite',
+      to: 'gemini-3.1-flash-lite',
+      status: 429,
     });
   });
 });

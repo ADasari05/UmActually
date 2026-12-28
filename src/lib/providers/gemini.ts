@@ -235,6 +235,8 @@ export async function callGeminiChat(
             'Gemini google_search unavailable; falling back to JSON mode',
             {
               model: activeModel,
+              fallbackModel: primaryModel,
+              groundingDisabled: true,
               status: response.status,
               detail: suffix,
             },
@@ -252,6 +254,8 @@ export async function callGeminiChat(
             'Gemini google_search unavailable; falling back to JSON mode',
             {
               model: activeModel,
+              fallbackModel: primaryModel,
+              groundingDisabled: false,
               status: response.status,
               detail: suffix,
             },
@@ -278,6 +282,12 @@ export async function callGeminiChat(
           continue;
         }
         if (!failoverUsed && failoverModel) {
+          log.warn('gemini_model_failover', 'Gemini model failed; failing over to sibling model', {
+            from: activeModel,
+            to: failoverModel,
+            status: response.status,
+            detail: suffix,
+          });
           activeModel = failoverModel;
           failoverUsed = true;
           continue;
@@ -285,6 +295,12 @@ export async function callGeminiChat(
       }
       if (response.status === 429) {
         if (!failoverUsed && failoverModel) {
+          log.warn('gemini_model_failover', 'Gemini model failed; failing over to sibling model', {
+            from: activeModel,
+            to: failoverModel,
+            status: response.status,
+            detail: suffix,
+          });
           activeModel = failoverModel;
           failoverUsed = true;
           continue;
@@ -332,6 +348,17 @@ export async function callGeminiChat(
 
     if (!text) {
       if (useWebSearch && !groundingFallbackUsed) {
+        log.warn(
+          'gemini_grounding_fallback',
+          'Gemini google_search unavailable; falling back to JSON mode',
+          {
+            model: activeModel,
+            fallbackModel: primaryModel,
+            groundingDisabled: false,
+            status: 200,
+            detail: 'empty response',
+          },
+        );
         activeModel = primaryModel;
         useWebSearch = false;
         groundingFallbackUsed = true;
@@ -339,6 +366,12 @@ export async function callGeminiChat(
         continue;
       }
       if (!failoverUsed && failoverModel) {
+        log.warn('gemini_model_failover', 'Gemini model failed; failing over to sibling model', {
+          from: activeModel,
+          to: failoverModel,
+          status: 200,
+          detail: 'empty response',
+        });
         activeModel = failoverModel;
         failoverUsed = true;
         continue;
