@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { FactCheckVerdict, VerdictType } from '@/lib/types';
 import { formatTimestamp } from '@/lib/youtube/captions';
 
@@ -37,7 +38,7 @@ export const VERDICT_META: Record<
   },
 };
 
-export default function ClaimCard({ verdict, isActive = false, onSeek }: ClaimCardProps) {
+function ClaimCard({ verdict, isActive = false, onSeek }: ClaimCardProps) {
   const meta = VERDICT_META[verdict.verdict];
   const googleSearchUrl = `https://www.google.com/search?q=${encodeURIComponent(verdict.claimText)}`;
 
@@ -45,7 +46,7 @@ export default function ClaimCard({ verdict, isActive = false, onSeek }: ClaimCa
     <article
       data-claim-id={verdict.id}
       data-active={isActive ? 'true' : 'false'}
-      className={`rounded-xl border bg-zinc-50 p-3.5 transition dark:bg-[#212121] ${
+      className={`rounded-xl border bg-zinc-50 p-3.5 transition motion-reduce:transition-none dark:bg-[#212121] ${
         isActive ? meta.activeRingClass : 'border-zinc-200 dark:border-zinc-800'
       }`}
     >
@@ -59,7 +60,7 @@ export default function ClaimCard({ verdict, isActive = false, onSeek }: ClaimCa
           type="button"
           onClick={() => onSeek(verdict.startSec)}
           aria-label={`Jump to ${formatTimestamp(verdict.startSec)}`}
-          className="rounded-md bg-zinc-200/80 px-2 py-0.5 text-xs font-medium tabular-nums text-zinc-800 hover:bg-zinc-300 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+          className="inline-flex min-h-7 items-center rounded-md bg-zinc-200/80 px-2.5 py-0.5 text-xs font-medium tabular-nums text-zinc-800 hover:bg-zinc-300 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
         >
           {formatTimestamp(verdict.startSec)}
         </button>
@@ -102,3 +103,5 @@ export default function ClaimCard({ verdict, isActive = false, onSeek }: ClaimCa
     </article>
   );
 }
+
+export default memo(ClaimCard);

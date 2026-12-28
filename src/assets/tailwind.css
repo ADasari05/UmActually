@@ -3,10 +3,16 @@
 
 :root {
   color-scheme: light;
+  --ua-surface-page: #ffffff;
+  --ua-surface-card: #fafafa;
+  --ua-border-subtle: #e4e4e7;
 }
 
 :root.dark {
   color-scheme: dark;
+  --ua-surface-page: #0f0f0f;
+  --ua-surface-card: #212121;
+  --ua-border-subtle: #27272a;
 }
 
 body {
@@ -20,13 +26,4 @@ input:focus-visible,
 select:focus-visible {
   outline: 2px solid #3b82f6;
   outline-offset: 2px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
-  }
 }

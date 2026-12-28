@@ -133,7 +133,10 @@ describe('ProviderTutorialView', () => {
       pauseBtn?.click();
     });
     expect(pauseBtn?.textContent).toBe('Play');
+    // Leaving hover on the preview strip must not override explicit Pause.
+    const preview = pauseBtn?.closest('div')?.parentElement;
     await act(async () => {
+      preview?.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
       vi.advanceTimersByTime(7000);
     });
     expect(container.textContent).toContain('Step 1 of 3');

@@ -49,23 +49,44 @@ const MARKERS_CSS = `
     pointer-events: auto;
   }
   .ua-marker-tick {
+    width: 24px;
+    height: 24px;
+    background: transparent;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+  }
+  .ua-marker-bar {
     width: 6px;
     height: 12px;
     border: 1px solid rgba(0, 0, 0, 0.55);
     border-radius: 2px;
-    padding: 0;
-    cursor: pointer;
     display: block;
     transition: transform 120ms ease;
+  }
+  .ua-marker-flagged {
+    height: 15px;
+    width: 7px;
   }
   .ua-marker-subtle {
     opacity: 0.72;
   }
-  .ua-marker-tick:hover,
+  .ua-marker-tick:hover .ua-marker-bar,
+  .ua-marker-tick:focus-visible .ua-marker-bar {
+    transform: scale(1.25);
+  }
   .ua-marker-tick:focus-visible {
-    transform: scale(1.35);
-    outline: 2px solid #fff;
+    outline: 2px solid #3b82f6;
     outline-offset: 1px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ua-marker-bar {
+      transition: none;
+    }
   }
   .ua-marker-tooltip {
     position: absolute;
@@ -134,13 +155,19 @@ const TOAST_CSS = `
     gap: 8px;
     background: transparent;
     border: none;
-    padding: 0;
+    border-radius: 6px;
+    padding: 2px;
     margin: 0;
     color: inherit;
     text-align: left;
     cursor: pointer;
     flex: 1;
     min-width: 0;
+  }
+  .ua-toast-body:focus-visible,
+  .ua-toast-close:focus-visible {
+    outline: 2px solid #3b82f6;
+    outline-offset: 2px;
   }
   .ua-toast-dot {
     width: 10px;
@@ -171,15 +198,20 @@ const TOAST_CSS = `
   .ua-toast-close {
     background: transparent;
     border: none;
-    color: #a1a1aa;
-    font-size: 16px;
-    line-height: 1;
-    padding: 0 2px;
+    border-radius: 6px;
+    color: #d4d4d8;
+    min-width: 28px;
+    min-height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
     cursor: pointer;
     flex-shrink: 0;
   }
   .ua-toast-close:hover {
     color: #fff;
+    background: rgba(255, 255, 255, 0.12);
   }
 `;
 

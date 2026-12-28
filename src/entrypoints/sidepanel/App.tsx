@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ClaimCard from '@/components/ClaimCard';
 import OnboardingGate from '@/components/OnboardingGate';
 import SettingsView from '@/components/SettingsView';
 import VerificationProgress from '@/components/VerificationProgress';
 import { isRuntimeMessage, sendRuntimeMessage } from '@/lib/messaging';
-import { runPuterChat } from '@/lib/providers/puter';
 import { getProviderSettings, onSettingsChanged } from '@/lib/storage/settings';
 import {
   createIdleSnapshot,
@@ -46,6 +45,8 @@ export default function App() {
 
   const activeTabIdRef = useRef<number | null>(null);
   const windowIdRef = useRef<number | null>(null);
+  const videoIdRef = useRef<string | null>(snapshot.videoId);
+  videoIdRef.current = snapshot.videoId;
   const feedRef = useRef<HTMLElement | null>(null);
   const lastScrolledIdRef = useRef<string | null>(null);
 
@@ -122,11 +123,15 @@ export default function App() {
         return false;
       }
       if (message.type === 'PUTER_CHAT_REQUEST') {
-        void runPuterChat({
-          model: message.model,
-          systemPrompt: message.systemPrompt,
-          userPrompt: message.userPrompt,
-        }).then((result) => sendResponse(result));
+        void import('@/lib/providers/puter')
+          .then(({ runPuterChat }) =>
+            runPuterChat({
+              model: message.model,
+              systemPrompt: message.systemPrompt,
+              userPrompt: message.userPrompt,
+            }),
+          )
+          .then((result) => sendResponse(result));
         return true;
       }
       return false;
@@ -194,15 +199,16 @@ export default function App() {
     }
   }, [activeClaimId, autoScrollEnabled, showSettings]);
 
-  const handleSeek = (timeSec: number): void => {
-    if (!snapshot.videoId) return;
+  const handleSeek = useCallback((timeSec: number): void => {
+    const videoId = videoIdRef.current;
+    if (!videoId) return;
     void sendRuntimeMessage({
       type: 'SEEK_VIDEO',
-      videoId: snapshot.videoId,
+      videoId,
       timeSec,
       tabId: activeTabIdRef.current ?? undefined,
     }).catch(() => {});
-  };
+  }, []);
 
   const handleRetry = (): void => {
     if (!snapshot.videoId) return;
@@ -516,7 +522,7 @@ export default function App() {
                   type="button"
                   aria-pressed={isSelected}
                   onClick={() => setFilter(id)}
-                  className={`rounded-full border px-2 py-0.5 text-xs font-medium transition ${
+                  className={`inline-flex min-h-7 items-center rounded-full border px-2.5 py-0.5 text-xs font-medium transition motion-reduce:transition-none ${
                     isSelected
                       ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
                       : 'border-zinc-300 bg-transparent text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'

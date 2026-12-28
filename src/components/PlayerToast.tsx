@@ -50,7 +50,14 @@ export default function PlayerToast({
           onDismiss();
         }}
       >
-        ×
+        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" width="14" height="14">
+          <path
+            d="M4 4L12 12M12 4L4 12"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+          />
+        </svg>
       </button>
     </div>
   );
