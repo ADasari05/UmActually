@@ -291,7 +291,7 @@ export default function SettingsView({
         </legend>
 
         {/* Google AI Studio (Primary) */}
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-[#212121]">
+        <div className="rounded-xl border border-ua-border bg-ua-card p-3">
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
               <input
@@ -369,7 +369,7 @@ export default function SettingsView({
         </div>
 
         {/* OpenRouter (Optional) */}
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-[#212121]">
+        <div className="rounded-xl border border-ua-border bg-ua-card p-3">
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
               <input
@@ -448,7 +448,7 @@ export default function SettingsView({
         </div>
 
         {/* Puter.js (Optional) */}
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-[#212121]">
+        <div className="rounded-xl border border-ua-border bg-ua-card p-3">
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
               <input
@@ -525,7 +525,7 @@ export default function SettingsView({
         </div>
       </fieldset>
 
-      <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-[#212121]">
+      <div className="rounded-xl border border-ua-border bg-ua-card p-3">
         <div className="flex items-center justify-between gap-2">
           <div>
             <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">

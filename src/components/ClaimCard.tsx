@@ -38,6 +38,53 @@ export const VERDICT_META: Record<
   },
 };
 
+function VerdictIcon({ verdict }: { verdict: VerdictType }) {
+  if (verdict === 'true') {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="h-3 w-3 shrink-0">
+        <path
+          d="M3.25 8.5L6.5 11.75L12.75 4.75"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (verdict === 'false') {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="h-3 w-3 shrink-0">
+        <path
+          d="M4 4L12 12M12 4L4 12"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  if (verdict === 'misleading') {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="h-3 w-3 shrink-0">
+        <path
+          d="M8 2.75L13.75 13H2.25L8 2.75Z"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinejoin="round"
+        />
+        <path d="M8 6.5V9.25M8 11.2V11.3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="h-3 w-3 shrink-0">
+      <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.6" />
+      <path d="M6.4 6.4A1.75 1.75 0 1 1 8.6 8.6c-.4.2-.6.5-.6.9M8 11.4v.1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function ClaimCard({ verdict, isActive = false, onSeek }: ClaimCardProps) {
   const meta = VERDICT_META[verdict.verdict];
   const googleSearchUrl = `https://www.google.com/search?q=${encodeURIComponent(verdict.claimText)}`;
@@ -46,14 +93,15 @@ function ClaimCard({ verdict, isActive = false, onSeek }: ClaimCardProps) {
     <article
       data-claim-id={verdict.id}
       data-active={isActive ? 'true' : 'false'}
-      className={`rounded-xl border bg-zinc-50 p-3.5 transition motion-reduce:transition-none dark:bg-[#212121] ${
-        isActive ? meta.activeRingClass : 'border-zinc-200 dark:border-zinc-800'
+      className={`rounded-xl border bg-ua-card p-3.5 transition motion-reduce:transition-none ${
+        isActive ? meta.activeRingClass : 'border-ua-border'
       }`}
     >
       <div className="mb-2 flex items-center justify-between gap-2">
         <span
-          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold ${meta.badgeClass}`}
+          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold ${meta.badgeClass}`}
         >
+          <VerdictIcon verdict={verdict.verdict} />
           {meta.label}
         </span>
         <button

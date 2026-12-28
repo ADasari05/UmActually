@@ -54,6 +54,7 @@ describe('ClaimCard', () => {
     });
 
     expect(container.textContent).toContain('False');
+    expect(container.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     expect(container.textContent).toContain('01:35');
     expect(container.textContent).toContain('Lightning never strikes');
     expect(container.querySelector('article')?.getAttribute('data-active')).toBe('true');

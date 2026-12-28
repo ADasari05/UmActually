@@ -118,7 +118,7 @@ export default function OnboardingGate({
   return (
     <section
       aria-labelledby="onboarding-title"
-      className="space-y-5 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-[#212121]"
+      className="space-y-5 rounded-xl border border-ua-border bg-ua-card p-4"
     >
       <div className="space-y-1.5">
         <h2

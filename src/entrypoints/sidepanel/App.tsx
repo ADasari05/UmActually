@@ -29,6 +29,17 @@ const FILTER_LABELS: Record<FilterId, string> = {
   unverified: 'Unverified',
 };
 
+const FILTER_ACTIVE_CLASSES: Record<FilterId, string> = {
+  all: 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950',
+  false:
+    'border-red-700 bg-red-700 text-white dark:border-red-500 dark:bg-red-500 dark:text-zinc-950',
+  misleading:
+    'border-amber-700 bg-amber-700 text-white dark:border-amber-400 dark:bg-amber-400 dark:text-zinc-950',
+  true: 'border-emerald-700 bg-emerald-700 text-white dark:border-emerald-400 dark:bg-emerald-400 dark:text-zinc-950',
+  unverified:
+    'border-zinc-700 bg-zinc-700 text-white dark:border-zinc-300 dark:bg-zinc-300 dark:text-zinc-950',
+};
+
 const PROVIDER_SHORT_LABELS: Record<ProviderId, string> = {
   openrouter: 'OpenRouter',
   gemini: 'Gemini',
@@ -327,7 +338,7 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-300"
+            className="rounded-xl border border-ua-border bg-ua-card p-4 text-sm text-zinc-700 dark:text-zinc-300"
           >
             Analyzing claims in this section and checking official sources…
           </div>
@@ -335,13 +346,13 @@ export default function App() {
       }
       if (snapshot.status.state === 'READY') {
         return (
-          <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-300">
+          <div className="rounded-xl border border-ua-border bg-ua-card p-4 text-sm text-zinc-700 dark:text-zinc-300">
             No verifiable factual claims found in this video.
           </div>
         );
       }
       return (
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-300">
+        <div className="rounded-xl border border-ua-border bg-ua-card p-4 text-sm text-zinc-700 dark:text-zinc-300">
           <p>Click below to fact-check this video. Cached videos load automatically.</p>
           <button
             type="button"
@@ -368,7 +379,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-400"
+          className="rounded-xl border border-ua-border bg-ua-card p-4 text-xs text-zinc-600 dark:text-zinc-400"
         >
           No {FILTER_LABELS[filter].toLowerCase()} claims in this video yet.
         </div>
@@ -491,7 +502,7 @@ export default function App() {
       case 'IDLE':
         if (!snapshot.videoId) {
           return (
-            <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700 dark:border-zinc-800 dark:bg-[#212121] dark:text-zinc-300">
+            <div className="rounded-xl border border-ua-border bg-ua-card p-4 text-sm text-zinc-700 dark:text-zinc-300">
               <p>Open a YouTube video with English captions, then click below to fact-check it.</p>
               <div className="mt-2.5 flex flex-wrap items-center gap-2">
                 <button
@@ -535,13 +546,13 @@ export default function App() {
   const showFilters = activeView === 'feed' && snapshot.verdicts.length > 0;
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-white text-zinc-900 dark:bg-[#0f0f0f] dark:text-zinc-100">
-      <header className="shrink-0 border-b border-zinc-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-[#0f0f0f]">
+    <div className="flex h-dvh flex-col overflow-hidden bg-ua-page text-zinc-900 dark:text-zinc-100">
+      <header className="shrink-0 border-b border-ua-border bg-ua-page px-4 py-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <h1 className="text-base font-semibold tracking-tight">UmActually</h1>
             {activeProvider && (
-              <span className="truncate rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium text-zinc-700 dark:bg-[#212121] dark:text-zinc-300">
+              <span className="truncate rounded-full bg-ua-card px-2 py-0.5 text-xs font-medium text-zinc-700 border border-ua-border dark:text-zinc-300">
                 {PROVIDER_SHORT_LABELS[activeProvider]}
               </span>
             )}
@@ -612,7 +623,7 @@ export default function App() {
                   onClick={() => setFilter(id)}
                   className={`inline-flex min-h-7 items-center rounded-full border px-2.5 py-0.5 text-xs font-medium transition motion-reduce:transition-none ${
                     isSelected
-                      ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
+                      ? FILTER_ACTIVE_CLASSES[id]
                       : 'border-zinc-300 bg-transparent text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
                   }`}
                 >

@@ -206,7 +206,7 @@ export default function ProviderTutorialView({
   return (
     <section
       aria-labelledby="tutorial-title"
-      className="space-y-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-[#212121]"
+      className="space-y-4 rounded-xl border border-ua-border bg-ua-card p-4"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
