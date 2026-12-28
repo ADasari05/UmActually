@@ -59,7 +59,9 @@ describe('Google AI Studio Gemini client', () => {
     expect(body.generationConfig.maxOutputTokens).toBe(4096);
     expect(body.system_instruction.parts[0]?.text).toBe('System rules');
 
-    const rateFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('quota', { status: 429 }));
+    const rateFetch = vi
+      .fn<typeof fetch>()
+      .mockImplementation(() => Promise.resolve(new Response('quota', { status: 429 })));
     await expect(
       callGeminiChat('AIza-good', { systemPrompt: 's', userPrompt: 'u' }, rateFetch),
     ).rejects.toMatchObject({ provider: 'gemini', code: 'RATE_LIMITED', status: 429 });
@@ -286,11 +288,13 @@ describe('Google AI Studio Gemini client', () => {
     };
     expect('tools' in thirdBody).toBe(false);
 
-    // Genuine 429 without grounding throws RATE_LIMITED with clean parsed message.
-    const real429 = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
-        JSON.stringify({ error: { code: 429, message: 'Rate limit exceeded.' } }),
-        { status: 429 },
+    // Genuine 429 without grounding fails over once and then throws RATE_LIMITED with clean parsed message.
+    const real429 = vi.fn<typeof fetch>().mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({ error: { code: 429, message: 'Rate limit exceeded.' } }),
+          { status: 429 },
+        ),
       ),
     );
     await expect(
@@ -300,6 +304,7 @@ describe('Google AI Studio Gemini client', () => {
       code: 'RATE_LIMITED',
       message: 'Rate limit exceeded.',
     });
+    expect(real429).toHaveBeenCalledTimes(2);
   });
 
   it('retries transient 5xx responses with backoff and combines cleanly with grounding fallback', async () => {
@@ -323,7 +328,7 @@ describe('Google AI Studio Gemini client', () => {
     expect(recovered.text).toBe('{"verdicts":[]}');
     expect(recoverFetch).toHaveBeenCalledTimes(3);
 
-    // Persistent 503 stops after 2 retries (3 calls total) with clean message.
+    // Persistent 503 stops after 2 retries + 1 sibling failover (4 calls total) with clean message.
     const overloadedFetch = vi.fn<typeof fetch>().mockImplementation(() =>
       Promise.resolve(
         new Response(
@@ -351,7 +356,7 @@ describe('Google AI Studio Gemini client', () => {
       status: 503,
       message: expect.stringContaining('high demand'),
     });
-    expect(overloadedFetch).toHaveBeenCalledTimes(3);
+    expect(overloadedFetch).toHaveBeenCalledTimes(4);
 
     // 429 grounding fallback followed by transient 503 -> 200 still succeeds.
     const comboFetch = vi
@@ -368,5 +373,92 @@ describe('Google AI Studio Gemini client', () => {
     );
     expect(comboRes.text).toBe('{"verdicts":[]}');
     expect(comboFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails over between gemini-3.5-flash-lite and gemini-3.1-flash-lite on 429, persistent 5xx, and empty text, but never on auth or custom models', async () => {
+    const okBody = JSON.stringify({
+      candidates: [{ content: { parts: [{ text: '{"verdicts":[]}' }] } }],
+    });
+
+    // 429 on 3.5 fails over immediately to 3.1.
+    const fail35to31 = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('quota', { status: 429 }))
+      .mockResolvedValueOnce(new Response(okBody, { status: 200 }));
+    const res31 = await callGeminiChat(
+      'AIza-fo',
+      { systemPrompt: 's', userPrompt: 'u', model: 'gemini-3.5-flash-lite' },
+      fail35to31,
+    );
+    expect(res31.modelUsed).toBe('gemini-3.1-flash-lite');
+    expect(String(fail35to31.mock.calls[0]?.[0])).toContain(
+      '/models/gemini-3.5-flash-lite:generateContent',
+    );
+    expect(String(fail35to31.mock.calls[1]?.[0])).toContain(
+      '/models/gemini-3.1-flash-lite:generateContent',
+    );
+
+    // 429 on 3.1 fails over immediately to 3.5.
+    const fail31to35 = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('quota', { status: 429 }))
+      .mockResolvedValueOnce(new Response(okBody, { status: 200 }));
+    const res35 = await callGeminiChat(
+      'AIza-fo',
+      { systemPrompt: 's', userPrompt: 'u', model: 'gemini-3.1-flash-lite' },
+      fail31to35,
+    );
+    expect(res35.modelUsed).toBe('gemini-3.5-flash-lite');
+    expect(String(fail31to35.mock.calls[1]?.[0])).toContain(
+      '/models/gemini-3.5-flash-lite:generateContent',
+    );
+
+    // Persistent 503 on 3.5 retries twice then succeeds on 3.1 failover.
+    const retryThenFailover = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('overloaded', { status: 503 }))
+      .mockResolvedValueOnce(new Response('overloaded', { status: 503 }))
+      .mockResolvedValueOnce(new Response('overloaded', { status: 503 }))
+      .mockResolvedValueOnce(new Response(okBody, { status: 200 }));
+    const res503 = await callGeminiChat(
+      'AIza-fo',
+      { systemPrompt: 's', userPrompt: 'u' },
+      retryThenFailover,
+      28_000,
+      [0, 0],
+    );
+    expect(res503.modelUsed).toBe('gemini-3.1-flash-lite');
+    expect(retryThenFailover).toHaveBeenCalledTimes(4);
+
+    // Empty response on 3.5 fails over once to 3.1.
+    const emptyThenOk = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ candidates: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(okBody, { status: 200 }));
+    const resEmpty = await callGeminiChat(
+      'AIza-fo',
+      { systemPrompt: 's', userPrompt: 'u' },
+      emptyThenOk,
+    );
+    expect(resEmpty.modelUsed).toBe('gemini-3.1-flash-lite');
+    expect(emptyThenOk).toHaveBeenCalledTimes(2);
+
+    // 403 auth error does NOT fail over.
+    const authFail = vi.fn<typeof fetch>().mockResolvedValue(new Response('forbidden', { status: 403 }));
+    await expect(
+      callGeminiChat('AIza-bad', { systemPrompt: 's', userPrompt: 'u' }, authFail),
+    ).rejects.toMatchObject({ provider: 'gemini', code: 'AUTH_ERROR', status: 403 });
+    expect(authFail).toHaveBeenCalledTimes(1);
+
+    // Custom model ID does NOT fail over on 429.
+    const customFail = vi.fn<typeof fetch>().mockResolvedValue(new Response('quota', { status: 429 }));
+    await expect(
+      callGeminiChat(
+        'AIza-fo',
+        { systemPrompt: 's', userPrompt: 'u', model: 'gemini-custom-test' },
+        customFail,
+      ),
+    ).rejects.toMatchObject({ provider: 'gemini', code: 'RATE_LIMITED', status: 429 });
+    expect(customFail).toHaveBeenCalledTimes(1);
   });
 });
