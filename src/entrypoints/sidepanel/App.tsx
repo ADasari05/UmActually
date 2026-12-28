@@ -4,6 +4,7 @@ import OnboardingGate from '@/components/OnboardingGate';
 import SettingsView from '@/components/SettingsView';
 import VerificationProgress from '@/components/VerificationProgress';
 import { isRuntimeMessage, sendRuntimeMessage } from '@/lib/messaging';
+import { runPuterChat } from '@/lib/providers/puter';
 import { getProviderSettings, onSettingsChanged } from '@/lib/storage/settings';
 import {
   createIdleSnapshot,
@@ -134,15 +135,11 @@ export default function App() {
         return false;
       }
       if (message.type === 'PUTER_CHAT_REQUEST') {
-        void import('@/lib/providers/puter')
-          .then(({ runPuterChat }) =>
-            runPuterChat({
-              model: message.model,
-              systemPrompt: message.systemPrompt,
-              userPrompt: message.userPrompt,
-            }),
-          )
-          .then((result) => sendResponse(result));
+        void runPuterChat({
+          model: message.model,
+          systemPrompt: message.systemPrompt,
+          userPrompt: message.userPrompt,
+        }).then((result) => sendResponse(result));
         return true;
       }
       return false;
