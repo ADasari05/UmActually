@@ -7,7 +7,6 @@ import {
 } from './types';
 
 export const GEMINI_PRESET_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'] as const;
-export const GEMINI_GROUNDING_MODEL = 'gemini-2.5-flash-lite';
 export const GEMINI_TIMEOUT_MS = 28_000;
 export const GEMINI_MAX_OUTPUT_TOKENS = 4096;
 export const GEMINI_RETRY_DELAYS_MS = [1_000, 2_500] as const;
@@ -149,7 +148,7 @@ export async function callGeminiChat(
   const primaryModel = request.model?.trim() || DEFAULT_MODELS.gemini;
   const failoverModel = getGeminiFailoverModel(primaryModel);
   let useWebSearch = Boolean(request.enableWebSearch) && !groundingBlockedKeys.has(trimmedKey);
-  let activeModel = useWebSearch ? GEMINI_GROUNDING_MODEL : primaryModel;
+  let activeModel = primaryModel;
   let groundingFallbackUsed = false;
   let failoverUsed = false;
   let transientRetries = 0;
